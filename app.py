@@ -4118,7 +4118,16 @@ def download_attachment(attachment_id: int, desk_session: str | None = Cookie(de
                         headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
+def sla_outcome(deadline, completed, as_of):
+    """Pending work is neither a success nor a missed deadline."""
+    due = datetime.fromisoformat(deadline)
+    if completed:
+        return datetime.fromisoformat(completed) <= due
+    return False if due < as_of else None
+
+
 def calculate_analytics(conn):
+    as_of = datetime.now(timezone.utc)
     tickets = conn.execute("""
         SELECT t.*, u.name AS customer_name, a.name AS assignee_name
         FROM tickets t
@@ -4204,17 +4213,17 @@ def calculate_analytics(conn):
                 response_times.append(diff_min)
 
             if t["response_due_at"]:
-                sla_response_total += 1
-                resp_target = datetime.fromisoformat(t["response_due_at"])
-                if t["first_staff_response_at"] and datetime.fromisoformat(t["first_staff_response_at"]) <= resp_target:
-                    sla_response_met += 1
+                result = sla_outcome(t["response_due_at"], t["first_staff_response_at"], as_of)
+                if result is not None:
+                    sla_response_total += 1
+                    sla_response_met += int(result)
 
             if t["estimate_due_at"]:
-                sla_estimate_total += 1
-                est_target = datetime.fromisoformat(t["estimate_due_at"])
                 first_est = conn.execute("SELECT created_at FROM estimates WHERE ticket_id=? ORDER BY version ASC LIMIT 1", (t["id"],)).fetchone()
-                if first_est and datetime.fromisoformat(first_est["created_at"]) <= est_target:
-                    sla_estimate_met += 1
+                result = sla_outcome(t["estimate_due_at"], first_est["created_at"] if first_est else None, as_of)
+                if result is not None:
+                    sla_estimate_total += 1
+                    sla_estimate_met += int(result)
 
             if t["status"] in ("done", "closed") and t["delivery_due_at"]:
                 sla_delivery_total += 1
@@ -4243,11 +4252,15 @@ def calculate_analytics(conn):
         "total_tickets": total,
         "open_tickets": open_count,
         "done_tickets": done_count,
+        "response_count": len(response_times),
         "avg_response_minutes": round(sum(response_times) / len(response_times), 1) if response_times else 0,
         "avg_resolution_hours": round(sum(resolution_times) / len(resolution_times), 1) if resolution_times else 0,
-        "sla_response_met_pct": round(sla_response_met / sla_response_total * 100, 1) if sla_response_total else 100,
-        "sla_estimate_met_pct": round(sla_estimate_met / sla_estimate_total * 100, 1) if sla_estimate_total else 100,
-        "sla_delivery_met_pct": round(sla_delivery_met / sla_delivery_total * 100, 1) if sla_delivery_total else 100,
+        "sla_response_met_pct": round(sla_response_met / sla_response_total * 100, 1) if sla_response_total else None,
+        "sla_response_total": sla_response_total,
+        "sla_estimate_met_pct": round(sla_estimate_met / sla_estimate_total * 100, 1) if sla_estimate_total else None,
+        "sla_estimate_total": sla_estimate_total,
+        "sla_delivery_met_pct": round(sla_delivery_met / sla_delivery_total * 100, 1) if sla_delivery_total else None,
+        "sla_delivery_total": sla_delivery_total,
         "avg_csat": round(sum(ratings) / len(ratings), 1) if ratings else None,
         "total_ratings": len(ratings),
         "csat_distribution": csat_dist,

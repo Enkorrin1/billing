@@ -4493,3 +4493,206 @@ button.csat-star:hover, button.csat-star[aria-pressed="true"] { background: var(
 .nav-item.active .ico {color:#61dacc}
 .auth-brand .auth-feature i {background:#10376b}
 .auth-brand::before {box-shadow:0 0 0 11px var(--nav),0 0 0 13px #00b8b5,0 0 0 24px var(--nav),0 0 0 26px #fbb211}
+
+/* EdVion Desk — responsive workflows */
+.task-filter-toggle {display:none}
+#extra-task-filters {display:contents}
+.ticket-table-container .empty .button {margin:14px auto 0}
+.ticket-table-container .empty {display:flex;flex-direction:column;align-items:center}
+.bitrix-crm-board .bitrix-col-header {color:var(--ink)}
+:where(button,a,input,select,textarea,[tabindex]):focus-visible {
+  outline:2px solid var(--focus);outline-offset:3px
+}
+@media (pointer:coarse) {
+  .paste-tip,.kbd-hint {display:none}
+}
+@media (max-width:900px) {
+  html {scroll-padding:76px 0 calc(92px + env(safe-area-inset-bottom))}
+  #main {padding-bottom:calc(100px + env(safe-area-inset-bottom))}
+  #main .top {padding-bottom:12px;margin-bottom:14px;gap:12px}
+  #main:has(.tasks-workbar,.bitrix-crm-toolbar,#meetings-search) .top .lead {display:none}
+  .form-layout .panel.content {padding:16px}
+  #ticket-form {gap:12px}
+  #ticket-form textarea[name="description"] {min-height:84px}
+  #ticket-form button.primary {min-height:46px}
+  .ticket-tools {width:100%;display:flex;flex-wrap:wrap}
+  .ticket-tools .ticket-search {flex:1 0 100%;width:100%;max-width:none}
+  .ticket-tools .select-inline {flex:1 1 144px;min-width:0;width:auto}
+  .ticket-tools .select-inline select {min-width:0}
+  .ticket-tools .select-inline:has(#owner-filter) {flex-basis:190px}
+  :is(.customer-ticket-list,.staff-ticket-list) .chips {
+    display:flex;flex-wrap:wrap;gap:4px;overflow:visible;padding:0;width:100%
+  }
+  :is(.customer-ticket-list,.staff-ticket-list) .chips .chip {
+    min-height:36px;font-size:12px;gap:5px;padding:5px 8px;flex-shrink:1
+  }
+  .ticket-table-container {overflow:visible}
+  .ticket-table-container .table-head,.ticket-table-container #ticket-list .trow {
+    display:flex;flex-wrap:wrap;min-width:0;width:100%;align-items:center;
+    padding:14px 16px;gap:10px;border-bottom:1px solid var(--line)
+  }
+  .ticket-table-container .table-head {padding-block:5px;background:var(--surface-soft)}
+  .ticket-table-container .table-head > :not(.t-select-cell),
+  .customer-ticket-list .ticket-table-container .table-head {display:none}
+  .ticket-table-container .table-head .t-select-cell::after {
+    content:"Выбрать все показанные";font-size:12px;margin-left:8px
+  }
+  .ticket-table-container .t-select-cell input {width:21px;height:21px}
+  #ticket-list .trow .tnum::before {content:"№"}
+  #ticket-list .trow > .badge {margin-left:auto}
+  #ticket-list .trow .ttitle {flex:0 0 100%;gap:5px}
+  #ticket-list .trow .ttitle :is(strong,small),#ticket-list .twho span {
+    white-space:normal;overflow-wrap:anywhere;line-height:1.45
+  }
+  #ticket-list .ttitle strong {font-size:16px}
+  #ticket-list .ticket-due {flex:1 0 100%;font-size:13px}
+  #ticket-list .ticket-due > * {white-space:normal;overflow-wrap:anywhere}
+  #ticket-list .tnum-strong::before {content:attr(data-label) " ";font-weight:500;color:var(--muted)}
+  #ticket-list .tnum-strong,#ticket-list .ticket-priority {font-size:13px}
+  #ticket-list .twho {flex:1 0 100%;order:1}
+  #ticket-list .ticket-updated {order:2;font-size:12px}
+  #ticket-list .ticket-updated::before {content:"Обновлено "}
+  #ticket-list .t-actions-cell {order:3;margin-left:auto}
+  #ticket-list .t-actions-cell:empty {display:none}
+  #ticket-list .t-actions-cell button {min-height:40px}
+  .tasks-workbar {gap:10px;margin-bottom:12px;flex-direction:column;align-items:stretch}
+  .tasks-workbar .bitrix-role-tabs {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:0}
+  .tasks-workbar .bitrix-role-tabs button {font-size:12px;gap:3px;padding:6px;min-height:38px;justify-content:center;white-space:normal}
+  .tasks-workbar .bitrix-role-tabs .role-count {min-width:16px;padding:2px}
+  .tasks-workbar .bitrix-view-tabs {display:flex;width:100%;align-self:stretch}
+  .tasks-workbar .bitrix-view-tabs button {flex:1;justify-content:center;min-height:36px}
+  .task-filterbar:has(.task-filter-toggle) {
+    display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-bottom:10px
+  }
+  .task-filterbar .team-search {min-width:0;grid-column:1;grid-row:1}
+  .task-filterbar .team-search input {min-width:0}
+  .task-filterbar .task-filter-toggle {display:inline-flex;grid-row:1;grid-column:2;min-height:42px}
+  #extra-task-filters {grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #extra-task-filters :is(label,select) {min-width:0;width:100%}
+  #extra-task-filters button {grid-column:1/-1}
+  .task-filter-toggle[aria-expanded=false] ~ #extra-task-filters {display:none}
+  .bitrix-board.bitrix-crm-board {flex-direction:column!important;gap:12px!important;min-height:0}
+  .bitrix-crm-board .bitrix-column {
+    flex:auto!important;min-width:0!important;max-width:none!important;width:100%;max-height:none!important
+  }
+  .bitrix-crm-board .bitrix-column[data-empty=true] {order:1;min-height:0!important}
+  .bitrix-crm-board .bitrix-column[data-empty=true] .task-board-cards {display:none}
+  .bitrix-crm-board .bitrix-col-add-btn {min-height:36px}
+  .team-tabs {flex-wrap:wrap;gap:6px;margin-bottom:14px}
+  .team-tabs button {min-height:38px;padding:8px;font-size:12px}
+  .team-person-row,.team-client-row,.team-work-row {overflow-wrap:anywhere}
+}
+@media(max-width:440px) {
+  .tasks-workbar .bitrix-role-tabs {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tasks-workbar .bitrix-role-tabs button {justify-content:space-between;padding-inline:10px}
+  .ticket-tools .select-inline:has(#owner-filter) {flex-basis:100%}
+}
+@media(prefers-reduced-motion:reduce) {
+  .trow,.panel,.bitrix-task-card,.nav-item,.button {animation:none!important;transition:none!important}
+}
+@media(max-width:900px) {
+  .ticket-table-container .table-head .t-select-cell {width:auto;min-height:36px;cursor:pointer}
+  .ticket-table-container .t-select-cell input {flex:none}
+  #ticket-list .trow > .badge {order:-1}
+  #ticket-list .trow :is(.t-select-cell,.tnum) {order:-2}
+  .ticket-table-container #ticket-list .trow {row-gap:8px}
+  .bulk-action-bar {bottom:calc(70px + env(safe-area-inset-bottom));width:calc(100% - 24px);max-width:580px;gap:6px;padding:12px;max-height:42dvh;overflow:auto}
+  .bulk-action-bar .bulk-actions {gap:5px;width:100%}
+  .bulk-actions .bulk-assignee-label,.bulk-assignee-label select {min-width:0;width:100%}
+  .bulk-actions .button {flex:auto;height:auto;min-height:38px;white-space:normal}
+  .bulk-actions .bulk-divider {display:none}
+  #main:has(.bulk-action-bar) {padding-bottom:calc(45dvh + 90px)}
+  .ticket-nav-tabs.bitrix-role-tabs {display:flex;flex-wrap:wrap;gap:4px;width:100%;margin-bottom:10px}
+  .ticket-nav-tabs.bitrix-role-tabs button {flex:1;display:flex;justify-content:center;min-height:40px;padding:5px;gap:4px;font-size:12px;white-space:normal}
+  .ticket-nav-tabs .ico {display:none}
+  .ticket-tools .ticket-search {flex:1 1 0;min-width:0}
+  .ticket-tools .ticket-filter-toggle {display:inline-flex;min-height:42px}
+  .ticket-filter-toggle[aria-expanded=false] ~ .select-inline {display:none}
+  .ticket-tools .select-inline {flex-basis:100%}
+  :is(.staff-ticket-list,.customer-ticket-list) .toolbar {padding:12px;gap:8px}
+  :is(.staff-ticket-list,.customer-ticket-list) .chips {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  :is(.staff-ticket-list,.customer-ticket-list) .chips .chip {gap:3px;padding:5px 2px;white-space:normal;justify-content:center}
+  .chips .chip .dot {display:none}
+  .ticket-overview {margin-bottom:10px}
+}
+@media(min-width:901px) { .ticket-filter-toggle {display:none} }
+@media(max-width:365px) {
+  :is(.staff-ticket-list,.customer-ticket-list) .chips {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+/* Meetings, knowledge base and directory */
+.meetings-grid,.kb-grid {grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr))}
+.meeting-card,.kb-card,.kb-reader,.meeting-person-val,.meeting-card-footer {min-width:0;overflow-wrap:anywhere}
+.meeting-card .meeting-date-badge {display:inline-flex;width:auto;height:auto;min-height:32px;font-size:14px;padding:6px 9px}
+.meeting-card .meeting-date-badge.late {background:var(--late-bg);color:var(--late)}
+.meeting-datetime,.meeting-actions-top,.meeting-people,.meeting-person-val,.meeting-participants-avatars,
+.meeting-card-footer,.meeting-link-box,.meeting-client-row,.meeting-card-head,.kb-card-head,.kb-card-foot {
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap
+}
+.meeting-card-head,.meeting-people {justify-content:space-between}
+.meeting-person-entry {display:grid;gap:5px;min-width:0}
+.meeting-card .button {white-space:normal;height:auto;max-width:100%;padding-block:8px}
+.meeting-card .task-client-badge {white-space:normal;max-width:100%}
+.meeting-card-footer:empty {display:none}
+.kb-card {cursor:pointer}
+.kb-card:focus-visible {outline:3px solid var(--focus);outline-offset:2px}
+.kb-topbar .kb-search-wrap,.kb-topbar .kb-search-wrap input {width:100%;max-width:100%}
+.kb-topbar .kb-search-wrap {max-width:560px}
+.kb-reader-body,.organization-card,.payroll-entry,.task-board-card {overflow-wrap:anywhere}
+.kb-actions {display:flex;flex-wrap:wrap;gap:8px}
+.payroll-help {font-size:13px;color:var(--muted);margin-top:12px;line-height:1.55}
+.payroll-help summary {cursor:pointer;font-weight:650;color:var(--accent-ink);padding-block:6px}
+@media(max-width:900px) {
+  .org-layout:has(.organization-card) .org-sidebar {grid-row:auto}
+  .org-layout:has(.organization-card) .org-directory {grid-row:1}
+  .profile-heading.customer-profile-heading,.profile-main .profile-heading {grid-template-columns:auto minmax(0,1fr);gap:12px}
+  .profile-main .profile-heading:has(input[type=file]) {display:flex;flex-wrap:wrap}
+  #main .billing-kpi-grid .panel.content {padding:12px}
+  .toolbar:has(#admin-search) .chips {display:grid;grid-template-columns:1fr 1fr;width:100%}
+  .toolbar:has(#admin-search) .chips button {padding:6px;font-size:12px;white-space:normal}
+  #admin-search {display:flex;flex-wrap:nowrap;width:100%}
+  #admin-search input {min-width:0;flex:1}
+  .row:has(#payroll-status),.payroll-entry .row {flex-wrap:wrap;gap:8px}
+  .row:has(#payroll-status) label,#payroll-status {max-width:100%;min-width:0}
+  #payroll-filter {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:10px}
+  #payroll-filter label {font-size:13px;min-width:0}
+  #payroll-filter :is(select,input) {width:100%;min-width:0}
+  #payroll-filter label:has(select),#payroll-filter button {grid-column:1/-1}
+  .meeting-card {padding:16px}
+  .meeting-card-footer .button {width:100%;min-height:42px}
+  .kb-cat-chips {gap:6px}
+  .kb-cat-chips .kb-chip {min-height:36px;font-size:12px;padding:6px 10px;white-space:normal}
+  .kb-grid .kb-card {padding:16px;gap:10px}
+  .kb-card-title,.kb-card-snippet {margin:0}
+  .kb-reader h1 {overflow-wrap:anywhere}
+  .analytics-team .data-table,.analytics-team tbody,.analytics-team td {display:block;min-width:0;width:100%}
+  .analytics-team thead {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .analytics-team tbody tr {display:grid;grid-template-columns:1fr 1fr;gap:12px;border-top:1px solid var(--line);padding:16px}
+  .analytics-team tbody tr td {text-align:left;padding:0;border:0;white-space:normal}
+  .analytics-team tbody tr td:first-child {grid-column:1/-1;overflow-wrap:anywhere}
+  .analytics-team td[data-label]::before {content:attr(data-label);display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+}
+.kb-reader > div:first-child,.kb-feedback-box,.kb-card-head {flex-wrap:wrap}
+.kb-cat-badge,.kb-chip:not(.active) {color:var(--accent-ink)}
+.kb-cat-badge,.kb-internal-badge {white-space:normal;overflow-wrap:anywhere;letter-spacing:0;text-transform:none;font-size:12px}
+.kb-reader-body {line-height:1.75;max-width:76ch}
+.kb-feedback-actions {flex-wrap:wrap}
+.crm-toolbar-right,.crm-funnel-stats {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.crm-toolbar-right {gap:16px}
+.deal-proposal-snippet {margin:0;color:var(--muted);font-size:13px;line-height:1.55;white-space:pre-wrap}
+.bitrix-deal-card .task-card-meta {flex-wrap:wrap;gap:10px}
+.bitrix-crm-toolbar .team-search,.bitrix-crm-toolbar input {min-width:0}
+.bitrix-crm-board .bitrix-col-title-wrap {flex-wrap:wrap}
+.bitrix-crm-board .bitrix-col-name {white-space:normal}
+.bitrix-crm-board .bitrix-col-add-btn {flex:none}
+.crm-stage-jump {display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
+.crm-stage-jump .field {width:auto;min-width:0;max-width:100%}
+@media(max-width:900px){
+  .crm-toolbar-right {gap:8px}
+  .crm-stage-jump {width:100%}
+  .crm-stage-jump .field {flex:1}
+  .bitrix-crm-board .bitrix-column {scroll-margin-top:12px}
+  .ticket-priority::before {content:"Приоритет ";color:var(--muted)}
+  #ticket-list .ticket-priority .muted {font-size:13px!important}
+  .tnum-strong::before {margin-right:3px}
+  .kb-feedback-actions .kb-feedback-btn {min-height:42px}
+}

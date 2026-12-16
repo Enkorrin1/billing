@@ -1,4 +1,4 @@
-const CACHE_NAME = 'edvion-desk-11';
+const CACHE_NAME = 'edvion-desk-12';
 const STATIC_ASSETS = [
   '/?login',
   '/landing',

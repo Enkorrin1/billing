@@ -19,7 +19,15 @@ const TeamUI = (() => {
   const functionsField = selected => `<fieldset class="team-fieldset"><legend>Функции в команде</legend><div class="team-check-grid">${data().functions.filter(f=>f.active).map(f=>`<label class="team-check"><input type="checkbox" name="functions" value="${esc(f.code)}" ${selected.includes(f.code)?'checked':''}><span>${esc(f.name)}<small>${esc(f.category)}</small></span></label>`).join('')}</div><p class="muted">Можно совмещать несколько функций. Права доступа задаются отдельно.</p></fieldset>`;
   const participantsField = selected => `<fieldset class="team-fieldset"><legend>Участники команды</legend><div class="team-check-grid">${data().people.filter(p=>p.active||selected.includes(p.id)).map(p=>`<label class="team-check"><input type="checkbox" name="participants" value="${p.id}" ${selected.includes(p.id)?'checked':''}><span>${esc(p.name)}</span></label>`).join('')}</div></fieldset>`;
 
-  function reset() {tab='people';search='';onlyMine=false;peopleFilter='active';auditRows=null;meetingFilter='all';document.querySelector('#team-dialog')?.remove();}
+  let activeSection = '';
+  function enterSection(next) {
+    if (activeSection !== next) {
+      search = '';
+      onlyMine = false;
+      activeSection = next;
+    }
+  }
+  function reset() {activeSection='';tab='people';search='';onlyMine=false;peopleFilter='active';auditRows=null;meetingFilter='all';document.querySelector('#team-dialog')?.remove();}
   async function reload() {
     const uid=state.user?.id;
     const fresh=await api('/team');
@@ -32,6 +40,7 @@ const TeamUI = (() => {
     if(['team','tasks','notifications','meetings','deals'].includes(state.view))window.render();if(state.view==='task')await TasksUI.softRefresh();
   }
   function render() {
+    enterSection('render');
     const d=data();
     if(!d){shell('Настройки команды','',`<section class="panel">${empty('Данные команды недоступны','Повторите загрузку.')}<button class="button" id="team-retry">Повторить</button></section>`);document.querySelector('#team-retry').onclick=()=>reload().catch(e=>toast(e.message,'error'));return;}
     const visibleTabs=Object.entries(tabs).filter(([key])=>key!=='audit'||d.can_dispatch);
@@ -227,11 +236,25 @@ const TeamUI = (() => {
       dialog('Участники заявки №'+tid,`<div class="form">${data().people.filter(p=>p.active).map(p=>`<label>${esc(p.name)}<select class="field" name="member_${p.id}"><option value="">Не участвует</option>${selectOptions(names,members.find(m=>m.user_id===p.id)?.participation)}</select></label>`).join('')}<p class="muted">Наблюдатель и проверяющий читают заявку. Соисполнитель может участвовать в работе при наличии права на задачи. Основной ответственный сохраняется.</p></div>`,isDispatcher()?fd=>api(`/team/tickets/${tid}/participants`,{method:'PUT',body:JSON.stringify({members:data().people.filter(p=>fd.get('member_'+p.id)).map(p=>({user_id:p.id,participation:fd.get('member_'+p.id)}))})}):null);
     }catch(e){toast(e.message,'error');}
   }
-  
+
+  // Keep the text cursor when the filtered workspace is rebuilt.
+  function searchWorkspace(event, renderView) {
+    if (event.isComposing) return;
+    const {id, value, selectionStart, selectionEnd} = event.target;
+    search = value;
+    renderView();
+    const input = document.getElementById(id);
+    if (input) {
+      input.focus({preventScroll: true});
+      input.setSelectionRange(selectionStart, selectionEnd);
+    }
+  }
+
   function renderDeals() {
+    enterSection('renderDeals');
     const d = data();
     if (!d) {
-      shell('CRM и Сделки', '', `<section class="panel">${empty('Данные сделок недоступны', 'Повторите загрузку.')}<button class="button" id="crm-retry">Повторить</button></section>`);
+      shell('CRM и сделки', '', `<section class="panel">${empty('Данные сделок недоступны', 'Повторите загрузку.')}<button class="button" id="crm-retry">Повторить</button></section>`);
       document.querySelector('#crm-retry').onclick = () => reload().catch(e => toast(e.message, 'error'));
       return;
     }
@@ -257,9 +280,15 @@ const TeamUI = (() => {
         <label class="team-search">
           ${icon('search', 16)}
           <span class="visually-hidden">Поиск сделок</span>
-          <input id="crm-search" type="search" placeholder="Поиск по сделке, клиенту, шагу или ответственным..." value="${esc(search)}">
+          <input id="crm-search" type="search" placeholder="Сделка, клиент, шаг или сотрудник" value="${esc(search)}">
         </label>
         <div class="crm-toolbar-right">
+          <label class="crm-stage-jump">Этап
+            <select class="field" id="crm-stage-jump">
+              <option value="">Перейти к этапу</option>
+              ${Object.entries(stages).map(([key, stage]) => `<option value="${key}">${esc(stage.label)} (${items.filter(item => item.stage === key).length})</option>`).join('')}
+            </select>
+          </label>
           <label class="team-check"><input type="checkbox" id="crm-only-mine" ${onlyMine ? 'checked' : ''}>Только мои сделки</label>
           <div class="crm-funnel-stats">
             <span class="badge" title="Сделок в работе">В работе: <strong>${inWork}</strong></span>
@@ -267,11 +296,12 @@ const TeamUI = (() => {
           </div>
         </div>
       </div>
+      ${items.length ? '' : '<p class="crm-empty" role="status">По выбранным условиям сделок нет.</p>'}
       <section class="task-board bitrix-board bitrix-crm-board" aria-label="Воронка сделок">
         ${Object.entries(stages).map(([stageKey, meta]) => {
           const rows = items.filter(r => r.stage === stageKey);
-          return `<section class="task-board-column bitrix-column" data-drop-stage="${stageKey}" aria-label="${meta.label}">
-            <header class="bitrix-col-header" style="background:${meta.color};color:#fff">
+          return `<section class="task-board-column bitrix-column" data-empty="${!rows.length}" data-drop-stage="${stageKey}" aria-label="${meta.label}">
+            <header class="bitrix-col-header" style="--lane-color:${meta.color}">
               <div class="bitrix-col-title-wrap">
                 <span class="bitrix-col-name">${meta.label}</span>
                 <span class="bitrix-col-count">${rows.length}</span>
@@ -316,13 +346,22 @@ const TeamUI = (() => {
       </section>
     `;
 
-    shell('CRM и Сделки', can('sales') ? `<button class="button primary bitrix-btn-top" id="crm-add-deal">${icon('plus', 15)}<span>Новая сделка</span></button>` : '', body, {
+    shell('CRM и сделки', can('sales') ? `<button class="button primary bitrix-btn-top" id="crm-add-deal">${icon('plus', 15)}<span>Новая сделка</span></button>` : '', body, {
       kicker: 'CRM · Воронка продаж',
       lead: 'Ведение клиентов по стадиям сделок, фиксация договорённостей и передача выигранных заказов в работу.'
     });
 
+    document.querySelector('#crm-stage-jump').onchange = event => {
+      const stage = event.target.value;
+      if (!stage) return;
+      const column = document.querySelector(`[data-drop-stage="${stage}"]`);
+      column.tabIndex = -1;
+      column.focus({preventScroll:true});
+      column.scrollIntoView({block:'nearest',inline:'start'});
+      event.target.value = '';
+    };
     document.querySelector('#crm-add-deal')?.addEventListener('click', () => workDialog('deals'));
-    document.querySelector('#crm-search')?.addEventListener('input', e => { search = e.target.value; renderDeals(); });
+    document.querySelector('#crm-search')?.addEventListener('input', e => searchWorkspace(e, renderDeals));
     document.querySelector('#crm-only-mine')?.addEventListener('change', e => { onlyMine = e.target.checked; renderDeals(); });
     document.querySelectorAll('[data-stage-quick]').forEach(b => b.onclick = () => workDialog('deals', null, { status: b.dataset.stageQuick }));
     document.querySelectorAll('[data-deal-filter-client]').forEach(el => {
@@ -337,9 +376,10 @@ const TeamUI = (() => {
   }
 
   function renderMeetings() {
+    enterSection('renderMeetings');
     const d = data();
     if (!d) {
-      shell('Календарь и Встречи', '', `<section class="panel">${empty('Данные встреч недоступны', 'Повторите загрузку.')}<button class="button" id="meetings-retry">Повторить</button></section>`);
+      shell('Календарь и встречи', '', `<section class="panel">${empty('Данные встреч недоступны', 'Повторите загрузку.')}<button class="button" id="meetings-retry">Повторить</button></section>`);
       document.querySelector('#meetings-retry').onclick = () => reload().catch(e => toast(e.message, 'error'));
       return;
     }
@@ -465,14 +505,14 @@ const TeamUI = (() => {
       </div>
     `;
 
-    shell('Календарь и Встречи', can('meetings') ? `<button class="button primary bitrix-btn-top" id="meetings-add-btn">${icon('plus', 15)}<span>Запланировать встречу</span></button>` : '', body, {
+    shell('Календарь и встречи', can('meetings') ? `<button class="button primary bitrix-btn-top" id="meetings-add-btn">${icon('plus', 15)}<span>Запланировать встречу</span></button>` : '', body, {
       kicker: 'Совместная работа · Календарь',
       lead: 'Планирование созвонов, повестка, протоколы встреч и формирование задач по итогам обсуждений.'
     });
 
     document.querySelector('#meetings-status-filter')?.addEventListener('change', e => { meetingFilter = e.target.value; renderMeetings(); });
     document.querySelector('#meetings-add-btn')?.addEventListener('click', () => workDialog('meetings'));
-    document.querySelector('#meetings-search')?.addEventListener('input', e => { search = e.target.value; renderMeetings(); });
+    document.querySelector('#meetings-search')?.addEventListener('input', e => searchWorkspace(e, renderMeetings));
     document.querySelector('#meetings-only-mine')?.addEventListener('change', e => { onlyMine = e.target.checked; renderMeetings(); });
     bind();
   }

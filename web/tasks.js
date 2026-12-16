@@ -3,6 +3,7 @@ const TasksUI = (() => {
   const statuses = { new: 'Новая', working: 'В работе', review: 'На проверке', done: 'Выполнена', cancelled: 'В архиве' };
   const priorities = { low: 'Низкий', normal: 'Обычный', high: 'Высокий', urgent: 'Срочный' };
   const scopes = { all: 'Все', doing: 'Делаю', delegated: 'Поручил', assisting: 'Помогаю', review: 'Наблюдаю', overdue: 'Просроченные' };
+  let filtersExpanded = false;
   let prefs = null, account = null, current = null, descriptionEditing = false, descriptionDraft = null, settingsDraft = null, fetchSerial = 0, busy = false, commentDraft = '', commentRequest = null;
   const data = () => state.teamWorkspace;
   const people = () => data()?.people || [];
@@ -175,7 +176,7 @@ const TasksUI = (() => {
   function render() {
     const p = preferences(), items = filtered();
     if (!data()) {
-      shell('Задачи и Проекты', '', `<section class="panel">${empty('Не удалось загрузить задачи', 'Повторите загрузку кабинета.')}<button class="button" id="tasks-retry">Повторить</button></section>`);
+      shell('Задачи и проекты', '', `<section class="panel">${empty('Не удалось загрузить задачи', 'Повторите загрузку кабинета.')}<button class="button" id="tasks-retry">Повторить</button></section>`);
       document.querySelector('#tasks-retry').onclick = () => refresh();
       return;
     }
@@ -189,6 +190,7 @@ const TasksUI = (() => {
       overdue: allTasks.filter(overdue).length,
     };
     const newEvents = alerts();
+    const filterCount = Number(p.status !== 'active') + Number(p.owner !== 'all');
     const body = `<div class="tasks-workbar">
       <div class="task-scope-tabs bitrix-role-tabs" role="group" aria-label="Роли в задачах">
         ${Object.entries(scopes).map(([key, label]) => `
@@ -205,11 +207,13 @@ const TasksUI = (() => {
       </div>
     </div>
     <div class="task-filterbar">
+      <button class="button task-filter-toggle" type="button" aria-expanded="${filtersExpanded}" aria-controls="extra-task-filters">Фильтры${filterCount ? ' · ' + filterCount : ''}</button>
       <label class="team-search">
         ${icon('search', 16)}
         <span class="visually-hidden">Поиск задач</span>
         <input type="search" id="tasks-search" placeholder="Название, описание, клиент или №..." value="${esc(p.search)}">
       </label>
+      <div id="extra-task-filters">
       <label>
         <span class="visually-hidden">Фильтр по статусу</span>
         <select class="field" id="tasks-status-filter">${options({ active: 'Открытые', all: 'Все статусы', ...statuses }, p.status)}</select>
@@ -219,6 +223,7 @@ const TasksUI = (() => {
         <select class="field" id="tasks-owner-filter"><option value="all">Все исполнители</option>${personOptions(Number(p.owner), false)}</select>
       </label>
       <button class="button small" id="tasks-save-view">Сохранить вид</button>
+      </div>
     </div>
     ${p.saved.length ? `<div class="task-saved-views"><span>Мои виды</span>${p.saved.map((v, i) => `<button class="button small" data-saved-view="${i}">${esc(v.name)}</button><button class="task-remove-view" data-remove-view="${i}" aria-label="Убрать вид ${esc(v.name)}">×</button>`).join('')}</div>` : ''}
     ${newEvents.length ? `<details class="task-assignment-alert"><summary>${icon('bell', 14)}${newEvents.length} ${plural(newEvents.length, ['задача требует внимания', 'задачи требуют внимания', 'задач требуют внимания'])}</summary>${newEvents.map(e => `<button class="task-alert-item" data-task-open="${e.entity_id}"><strong>${esc(e.title)}</strong><small>${{ assignment: 'Новое назначение', mention: 'Вас упомянули', review: 'Нужна проверка', change: 'Существенное изменение' }[e.event_kind] || 'Новое назначение'} · ${dateTime(e.created_at)}</small></button>`).join('')}</details>` : ''}
@@ -230,11 +235,16 @@ const TasksUI = (() => {
       ${items.length ? (p.layout === 'board' ? board(items) : p.layout === 'deadlines' ? deadlines(items) : list(items)) : empty(p.search ? 'Ничего не найдено' : p.scope === 'doing' ? 'У вас пока нет открытых задач' : 'Задач в этом виде нет', p.search ? 'Измените запрос или фильтры.' : 'Создайте задачу или выберите другой фильтр.')}
     </div>`;
 
-    shell('Задачи и Проекты', canCreate() ? '<button class="button primary bitrix-btn-top" data-quick-task>' + icon('plus', 15) + '<span>Новая задача</span></button>' : '', body, { kicker: 'Рабочее место · ' + scopes[p.scope], lead: 'Поставить задачу, распределить по исполнителям и контролировать результат.' });
+    shell('Задачи и проекты', canCreate() ? '<button class="button primary bitrix-btn-top" data-quick-task>' + icon('plus', 15) + '<span>Новая задача</span></button>' : '', body, { kicker: 'Рабочее место · ' + scopes[p.scope], lead: 'Поставить задачу, распределить по исполнителям и контролировать результат.' });
     bindList();
     document.querySelectorAll('[data-task-scope]').forEach(b => b.onclick = () => { p.scope = b.dataset.taskScope; p.status = 'active'; p.owner = 'all'; persist(); render(); });
     document.querySelectorAll('[data-task-layout]').forEach(b => b.onclick = () => { p.layout = b.dataset.taskLayout; persist(); render(); });
     document.querySelector('#tasks-status-filter').onchange = e => { p.status = e.target.value; persist(); render(); };
+    const toggle = document.querySelector('.task-filter-toggle');
+    toggle.onclick = () => {
+      filtersExpanded = !filtersExpanded;
+      toggle.setAttribute('aria-expanded', String(filtersExpanded));
+    };
     document.querySelector('#tasks-owner-filter').onchange = e => { p.owner = e.target.value; persist(); render(); };
     document.querySelector('#tasks-search').oninput = e => {
       p.search = e.target.value; persist();

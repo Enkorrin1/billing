@@ -1276,6 +1276,10 @@ function bindWaitingBulk() {
     catch (error) { showError(error); await refresh(); }
   };
 }
+let ticketFiltersOpen = false;
+function hasTicketFilters() {
+  return (state.priorityFilter || 'all') !== 'all' || state.owner === 'unassigned';
+}
 function renderTickets() {
   const staff = state.user.role !== 'customer';
   const dispatcher = isDispatcher();
@@ -1297,12 +1301,12 @@ function renderTickets() {
     const canClaim = isDispatcher() && t.assignee_id !== state.user.id && !['done', 'closed'].includes(t.status);
     const claimBtn = canClaim ? `<button type="button" class="button small btn-claim-ticket" data-claim-ticket="${t.id}" title="Взять заявку себе">${icon('user', 12)} Взять себе</button>` : '';
     const selectBox = staff ? `<span class="t-select-cell" onclick="event.stopPropagation()"><input type="checkbox" class="ticket-select-cb" data-ticket-select="${t.id}" ${state.selectedTickets.has(t.id) ? 'checked' : ''} aria-label="Выбрать заявку №${t.id}"></span>` : '';
-    return `<div class="trow" role="button" tabindex="0" data-ticket="${t.id}">${selectBox}<span class="tnum">${t.id}</span><span class="ttitle"><strong>${esc(t.title)}</strong><small>${esc([t.customer_name, staff ? t.customer_company : '', serviceLabel(t.service_type)].filter(Boolean).join(' · '))}</small></span><span class="badge ${esc(t.status)}">${statusNames[t.status]}</span><span>${deadline}</span><span class="tnum-strong">${estimateCol}</span><span class="twho">${avatarOf(t.assignee_id, t.assignee_name)}<span>${esc(t.assignee_name || 'Не назначен')}</span></span><span>${prioBadge}</span><span class="tdate">${date(t.updated_at)}</span>${staff ? `<span class="t-actions-cell" onclick="event.stopPropagation()">${claimBtn}</span>` : ''}</div>`;
+    return `<div class="trow" role="button" tabindex="0" data-ticket="${t.id}">${selectBox}<span class="tnum">${t.id}</span><span class="ttitle"><strong>${esc(t.title)}</strong><small>${esc([t.customer_name, staff ? t.customer_company : '', serviceLabel(t.service_type)].filter(Boolean).join(' · '))}</small></span><span class="badge ${esc(t.status)}">${statusNames[t.status]}</span><span class="ticket-due">${deadline}</span><span class="tnum-strong" data-label="${staff ? 'Оценка' : 'Стоимость'}">${estimateCol}</span><span class="twho">${avatarOf(t.assignee_id, t.assignee_name)}<span>${esc(t.assignee_name || 'Не назначен')}</span></span><span class="ticket-priority" aria-label="Приоритет">${prioBadge}</span><span class="tdate ticket-updated">${date(t.updated_at)}</span>${staff ? `<span class="t-actions-cell" onclick="event.stopPropagation()">${claimBtn}</span>` : ''}</div>`;
   };
-  const head = `<div class="table-head">${staff ? `<span class="t-select-cell"><input type="checkbox" id="tickets-select-all" aria-label="Выбрать все" ${visible.length && visible.every(t => state.selectedTickets.has(t.id)) ? 'checked' : ''}></span>` : ''}<span>№</span><span>Заявка</span><span>Статус</span><span>Ближайший срок</span><span>${staff ? 'Оценка' : 'Стоимость'}</span><span>Ответственный</span><span>Приоритет</span><span>Обновлена</span>${staff ? '<span class="t-actions-cell" style="text-align:right">Действия</span>' : ''}</div>`;
+  const head = `<div class="table-head">${staff ? `<label class="t-select-cell"><input type="checkbox" id="tickets-select-all" aria-label="Выбрать все показанные заявки" ${visible.length && visible.every(t => state.selectedTickets.has(t.id)) ? 'checked' : ''}></label>` : ''}<span>№</span><span>Заявка</span><span>Статус</span><span>Ближайший срок</span><span>${staff ? 'Оценка' : 'Стоимость'}</span><span>Ответственный</span><span>Приоритет</span><span>Обновлена</span>${staff ? '<span class="t-actions-cell" style="text-align:right">Действия</span>' : ''}</div>`;
   const ticketTabs = staff ? `<div class="task-scope-tabs bitrix-role-tabs ticket-nav-tabs" role="group" aria-label="Разделы заявок">
-    <button class="${state.owner !== 'mine' ? 'active' : ''}" id="tab-t-all">${icon('ticket', 14)}Все заявки <span>${owned.length}</span></button>
-    <button class="" id="tab-t-queue">${icon('queue', 14)}Очередь обработки (SLA) <span class="accent">${state.queue.length}</span></button>
+    <button class="${state.owner !== 'mine' ? 'active' : ''}" id="tab-t-all">${icon('ticket', 14)}Все заявки <span>${state.tickets.length}</span></button>
+    <button class="" id="tab-t-queue">${icon('queue', 14)}Очередь SLA <span class="accent">${state.queue.length}</span></button>
     <button class="${state.owner === 'mine' ? 'active' : ''}" id="tab-t-mine">${icon('check', 14)}Мои заявки <span>${state.tickets.filter(t => t.assignee_id === state.user.id && !['done', 'closed'].includes(t.status)).length}</span></button>
   </div>` : '';
   const bulkBarHtml = staff && state.selectedTickets.size > 0 ? `
@@ -1328,7 +1332,13 @@ function renderTickets() {
       </div>
     </div>
   ` : '';
-  shell(staff ? 'Заявки клиентов' : 'Мои заявки', staff ? `<button class="button primary bitrix-btn-top" id="tickets-new-btn">${icon('plus', 15)}<span>Новая заявка</span></button>` : '', `${ticketTabs}${staff ? '' : waitingPanel()}<details class="ticket-overview" ${matchMedia('(max-width: 600px)').matches ? '' : 'open'}><summary>Сводка по заявкам · ${owned.length}</summary>${portfolioOverview(owned)}</details><section class="panel ${staff ? 'staff-ticket-list' : 'customer-ticket-list'}"><div class="toolbar"><div class="chips" role="group" aria-label="Фильтр по статусу">${chips}</div><div class="ticket-tools"><input class="field ticket-search" id="ticket-search" type="search" maxlength="100" aria-label="Поиск по заявкам" placeholder="Номер, тема, клиент" value="${esc(state.search)}">${prioritySelect}${ownerSelect}</div></div><div class="ticket-table-container">${head}<div id="ticket-list"></div></div><div class="toolbar" style="border-top:1px solid var(--line-light);border-bottom:0;min-height:52px"><span class="muted" id="ticket-count"></span><span class="kbd-hint"><kbd>J</kbd><kbd>K</kbd> по строкам · <kbd>Enter</kbd> открыть</span></div></section>${bulkBarHtml}`, { kicker: staff ? (dispatcher ? 'Все клиенты' : 'Назначенные мне и команде') : 'Личный кабинет' });
+  shell(staff ? 'Заявки клиентов' : 'Мои заявки', staff ? `<button class="button primary bitrix-btn-top" id="tickets-new-btn">${icon('plus', 15)}<span>Новая заявка</span></button>` : '', `${ticketTabs}${staff ? '' : waitingPanel()}<details class="ticket-overview" ${matchMedia('(max-width: 600px)').matches ? '' : 'open'}><summary>Сводка по заявкам · ${owned.length}</summary>${portfolioOverview(owned)}</details><section class="panel ${staff ? 'staff-ticket-list' : 'customer-ticket-list'}"><div class="toolbar"><div class="chips" role="group" aria-label="Фильтр по статусу">${chips}</div><div class="ticket-tools"><input class="field ticket-search" id="ticket-search" type="search" maxlength="100" aria-label="Поиск по заявкам" placeholder="Номер, тема, клиент" value="${esc(state.search)}"><button type="button" class="button ticket-filter-toggle" aria-expanded="${ticketFiltersOpen}" aria-controls="priority-filter${staff ? ' owner-filter' : ''}">Фильтры${hasTicketFilters() ? ' •' : ''}</button>${prioritySelect}${ownerSelect}</div></div><div class="ticket-table-container">${head}<div id="ticket-list"></div></div><div class="toolbar" style="border-top:1px solid var(--line-light);border-bottom:0;min-height:52px"><span class="muted" id="ticket-count" aria-live="polite"></span><span class="kbd-hint"><kbd>J</kbd><kbd>K</kbd> по строкам · <kbd>Enter</kbd> открыть</span></div></section>${bulkBarHtml}`, { kicker: staff ? (dispatcher ? 'Все клиенты' : 'Назначенные мне и команде') : 'Личный кабинет' });
+  const filterToggle = document.querySelector('.ticket-filter-toggle');
+  filterToggle.onclick = () => {
+    ticketFiltersOpen = !ticketFiltersOpen;
+    filterToggle.setAttribute('aria-expanded', String(ticketFiltersOpen));
+    filterToggle.textContent = hasTicketFilters() ? 'Фильтры •' : 'Фильтры';
+  };
   let matchingTickets = visible;
   const updateList = () => {
     const query = state.search.trim().toLocaleLowerCase('ru-RU');
@@ -1339,7 +1349,14 @@ function renderTickets() {
     const selectAll = document.querySelector('#tickets-select-all');
     if (selectAll) { selectAll.checked = matches.length > 0 && matches.every(t=>state.selectedTickets.has(t.id)); selectAll.indeterminate = !selectAll.checked && matches.some(t=>state.selectedTickets.has(t.id)); }
     document.querySelector('#ticket-count').textContent = `Показано ${matches.length} из ${owned.length}`;
-    document.querySelector('#ticket-list').innerHTML = matches.map(ticketRow).join('') || (query ? '<div class="empty"><strong>Ничего не найдено</strong>Попробуйте другой запрос или фильтр.</div>' : '<div class="empty"><strong>Заявок пока нет</strong>Создайте новую заявку или выберите другой фильтр.</div>');
+    document.querySelector('#ticket-list').innerHTML = matches.map(ticketRow).join('') || (query || prio !== 'all' || state.filter !== 'all' || state.owner !== 'all' && staff
+      ? '<div class="empty"><strong>Подходящих заявок нет</strong><button class="button" id="clear-ticket-filters">Сбросить фильтры</button></div>'
+      : '<div class="empty"><strong>Заявок пока нет</strong><button class="button primary" id="first-ticket">Создать заявку</button></div>');
+    document.querySelector('#clear-ticket-filters')?.addEventListener('click', () => {
+      Object.assign(state, {search:'', priorityFilter:'all', filter:'all', owner:'all'});
+      renderTickets();
+    });
+    document.querySelector('#first-ticket')?.addEventListener('click', () => setView('new'));
     document.querySelectorAll('#ticket-list [data-ticket]').forEach(el => {
       el.onclick = e => {
         if (e.target.closest('button, input, select, label, .t-actions-cell, .t-select-cell')) return;
@@ -1630,7 +1647,7 @@ function renderNew() {
       }
     }, 250);
   });
-  document.querySelector('#ticket-form > button.primary').insertAdjacentHTML('beforebegin',`<label id="visibility-field" ${!staff&&!state.organizations.length?'hidden':''}>Кому видна заявка<select class="field" name="visibility"><option value="organization">Всей компании</option><option value="private">Только автору</option></select></label><label>Файлы к заявке<input class="field" name="files" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.doc,.docx,.xls,.xlsx,.csv,.zip"><small>До 10 МБ на файл. Скриншот можно вставить в описание через Ctrl + V.</small></label><div class="composer-files" id="ticket-draft-files" aria-live="polite"></div>`);
+  document.querySelector('#ticket-form > button.primary').insertAdjacentHTML('beforebegin',`<label id="visibility-field" ${!staff&&!state.organizations.length?'hidden':''}>Кому видна заявка<select class="field" name="visibility"><option value="organization">Всей компании</option><option value="private">Только автору</option></select></label><label>Файлы к заявке<input class="field" name="files" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.doc,.docx,.xls,.xlsx,.csv,.zip"><small>До 10 МБ на файл.<span class="paste-tip"> Скриншот можно вставить в описание через Ctrl + V.</span></small></label><div class="composer-files" id="ticket-draft-files" aria-live="polite"></div>`);
   if(!staff&&state.organizations[0]?.members.some(m=>m.user_id===state.user.id&&m.role==='viewer')){document.querySelector('#visibility-field').hidden=true;document.querySelector('#visibility-field select').value='private';}
   if(staff)document.querySelector('#ticket-form [name="customer_id"]').onchange=e=>{const member=state.organizations.some(o=>o.members.some(m=>m.user_id===Number(e.target.value)));document.querySelector('#visibility-field').hidden=!member;document.querySelector('#visibility-field select').value=member?'organization':'private';};
   document.querySelector('#back').onclick=()=>setView('tickets');
@@ -1684,6 +1701,7 @@ function bindTicketTemplates(form) {
   load('');
 }
 async function openTicket(id) {
+  const enteringTicket = state.view !== 'detail' || state.current?.ticket?.id !== id;
   const navigation = beginNavigation();
   if(state.view!=='detail'||state.current?.ticket?.id!==id)delayedLoading(`Заявка №${id}`,'detail');
   try {
@@ -1699,6 +1717,7 @@ async function openTicket(id) {
     if (!sameTicket) state.detailTab = 'messages';
     state.gitLinks = gitLinks;
     state.view = 'detail'; state.error = ''; render();
+    if (enteringTicket) window.scrollTo({top: 0, behavior: 'instant'});
   } catch(error) { if (isNavigationCurrent(navigation)) showError(error); }
 }
 /* ---------- Переписка: ответы, прочтение, итоги встреч ---------- */
@@ -2056,7 +2075,7 @@ function renderDetail() {
   renderTicketActions(t, estimates, canStatus);
   const descriptionPanel = document.querySelector('.description').parentElement;
   const ticketFiles = state.current.attachments || [];
-  descriptionPanel.insertAdjacentHTML('beforeend', `<div class="description-files">${ticketFiles.map(attachmentLink).join('')}</div>${canReply ? `<label class="upload-label">${icon('paperclip', 15)}Прикрепить файлы к описанию<input id="description-files" type="file" multiple accept="${ALLOWED_FILES.join(',')}"></label><small class="muted description-file-hint">Можно выбрать или перетащить файлы; скриншот — вставить через Ctrl + V.</small>` : ''}`);
+  descriptionPanel.insertAdjacentHTML('beforeend', `<div class="description-files">${ticketFiles.map(attachmentLink).join('')}</div>${canReply ? `<label class="upload-label">${icon('paperclip', 15)}Прикрепить файлы к описанию<input id="description-files" type="file" multiple accept="${ALLOWED_FILES.join(',')}"></label><small class="muted description-file-hint">Выберите файл на устройстве.<span class="paste-tip"> Можно перетащить файл или вставить скриншот через Ctrl + V.</span></small>` : ''}`);
   if (canReply) {
     const addDescriptionFiles = async files => {
       const input = document.querySelector('#description-files'); input.disabled = true;
@@ -2999,13 +3018,17 @@ function renderAnalytics() {
   }
   const a = state.analytics;
   const target = 90;
-  const pct = value => Math.round(Number(value) || 0);
-  const frt = a.avg_response_minutes < 60 ? `${a.avg_response_minutes} мин` : `${(a.avg_response_minutes / 60).toLocaleString('ru-RU', { maximumFractionDigits: 1 })} ч`;
+  const measured = value => a.total_tickets > 0 && value != null;
+  const percent = value => measured(value) ? Number(value).toLocaleString('ru-RU') + '%' : '—';
+  const pct = value => Number(value);
+  const frt = !a.total_tickets || a.response_count === 0 ? '—' : a.avg_response_minutes < 60 ? `${a.avg_response_minutes} мин` : `${(a.avg_response_minutes / 60).toLocaleString('ru-RU', { maximumFractionDigits: 1 })} ч`;
   const stat = (label, value, hint, cls = '') => `<div class="stat ${cls}"><span class="stat-label">${label}</span><strong>${value}</strong><small>${hint}</small></div>`;
-  const goal = value => pct(value) >= target ? `<span class="trend-up">цель ${target}% достигнута</span>` : `<span class="trend-down">ниже цели ${target}%</span>`;
-  const stats = `<div class="stats five">${stat('Всего заявок', a.total_tickets, `${a.open_tickets} в работе · ${a.done_tickets} закрыто`)}${stat('Первый ответ', frt, `в срок ${pct(a.sla_response_met_pct)}%`)}${stat('Оценка в срок', `${pct(a.sla_estimate_met_pct)}%`, goal(a.sla_estimate_met_pct))}${stat('Сдача в срок', `${pct(a.sla_delivery_met_pct)}%`, goal(a.sla_delivery_met_pct))}${stat('Оценка клиентов', a.avg_csat ? `${String(a.avg_csat).replace('.', ',')} из 5` : '—', `${a.total_ratings} ${plural(a.total_ratings, ['отзыв', 'отзыва', 'отзывов'])}`)}</div>`;
-  const meter = (label, value, hint) => `<div class="sla-meter"><div class="sla-meter-head"><span>${label}</span><strong>${pct(value)}%</strong></div><div class="sla-meter-track" role="img" aria-label="${label}: ${pct(value)}% при цели ${target}%"><span class="${pct(value) < target ? 'below' : ''}" style="width:${Math.min(100, pct(value))}%"></span><i style="left:${target}%"></i></div><small>${hint}</small></div>`;
-  const staffRows = (a.staff_stats || []).map(s => `<tr><td><div class="person-cell">${avatar(personById(s.id) || { name: s.name }, 'small')}<div><strong>${esc(s.name)}</strong><small>${esc(s.job_title || '')}</small></div></div></td><td class="num"><strong>${s.active_tickets}</strong></td><td class="num">${s.closed_tickets}</td><td class="num"><strong>${hours(s.logged_minutes)}</strong></td><td class="num">${s.avg_rating ? `<span class="rating">★ ${s.avg_rating}</span>` : '<span class="muted">—</span>'}</td></tr>`).join('');
+  const goal = value => !measured(value) ? 'Нет данных' : pct(value) >= target ? `<span class="trend-up">цель ${target}% достигнута</span>` : `<span class="trend-down">ниже цели ${target}%</span>`;
+  const stats = `<div class="stats five">${stat('Всего заявок', a.total_tickets, `${a.open_tickets} в работе · ${a.done_tickets} закрыто`)}${stat('Первый ответ', frt, `${measured(a.sla_response_met_pct) ? 'В срок ' + percent(a.sla_response_met_pct) : 'Нет данных'}`)}${stat('Оценка в срок', percent(a.sla_estimate_met_pct), goal(a.sla_estimate_met_pct))}${stat('Сдача в срок', percent(a.sla_delivery_met_pct), goal(a.sla_delivery_met_pct))}${stat('Оценка клиентов', a.avg_csat ? `${String(a.avg_csat).replace('.', ',')} из 5` : '—', `${a.total_ratings} ${plural(a.total_ratings, ['отзыв', 'отзыва', 'отзывов'])}`)}</div>`;
+  const meter = (label, value, hint) => !measured(value)
+    ? `<div class="sla-meter"><div class="sla-meter-head"><span>${label}</span><strong>Нет данных</strong></div></div>`
+    : `<div class="sla-meter"><div class="sla-meter-head"><span>${label}</span><strong>${percent(value)}</strong></div><div class="sla-meter-track" role="img" aria-label="${label}: ${pct(value)}% при цели ${target}%"><span class="${pct(value) < target ? 'below' : ''}" style="width:${Math.min(100, pct(value))}%"></span><i style="left:${target}%"></i></div><small>${hint}</small></div>`;
+  const staffRows = (a.staff_stats || []).map(s => `<tr><td><div class="person-cell">${avatar(personById(s.id) || { name: s.name }, 'small')}<div><strong>${esc(s.name)}</strong><small>${esc(s.job_title || '')}</small></div></div></td><td class="num" data-label="В работе"><strong>${s.active_tickets}</strong></td><td class="num" data-label="Закрыто">${s.closed_tickets}</td><td class="num" data-label="Списано"><strong>${hours(s.logged_minutes)}</strong></td><td class="num" data-label="Отзывы">${s.avg_rating ? `<span class="rating">★ ${s.avg_rating}</span>` : '<span class="muted">—</span>'}</td></tr>`).join('');
   const csatTotal = a.total_ratings || 1;
   const csatBars = [5, 4, 3, 2, 1].map(stars => { const count = a.csat_distribution?.[stars] || 0; return `<div class="csat-bar-row"><span>${stars} ★</span><div class="meter"><span class="${stars <= 2 ? 'soon' : ''}" style="width:${Math.round(count / csatTotal * 100)}%"></span></div><span>${count}</span></div>`; }).join('');
   const colors = ['#137b69', '#3a7fc4', '#d99a2b', '#8a6bc4', '#a9bdb7'];
@@ -3014,7 +3037,7 @@ function renderAnalytics() {
   const serviceBar = services.map(([, count], index) => `<span style="width:${count / servicesTotal * 100}%;background:${colors[index % colors.length]}"></span>`).join('');
   const serviceRows = services.map(([key, count], index) => `<span><b style="background:${colors[index % colors.length]}"></b>${esc(serviceLabel(key))}</span><strong>${count}</strong>`).join('');
   const feedback = (a.recent_feedback || []).map(f => `<div class="activity-item"><span class="activity-dot fresh"></span><div><div class="row" style="justify-content:space-between"><strong>№${f.ticket_id} · ${esc(f.customer_name)}</strong><span class="rating">★ ${f.rating}</span></div>${f.comment ? `<p>«${esc(f.comment)}»</p>` : ''}<small>${date(f.rated_at)}</small></div></div>`).join('');
-  const body = `${stats}<div class="split"><div class="context-stack"><section class="panel content"><div class="card-head"><h2>Соблюдение SLA</h2><span class="legend"><span><b style="background:var(--accent)"></b>цель достигнута</span><span><b style="background:#d99a2b"></b>ниже цели</span></span></div><div class="sla-meters">${meter('Первый ответ', a.sla_response_met_pct, `Среднее время первого ответа — ${frt}`)}${meter('Подготовка оценки', a.sla_estimate_met_pct, 'Оценка трудозатрат отправлена до срока')}${meter('Сдача работы', a.sla_delivery_met_pct, 'Заявка завершена до дедлайна')}</div></section><section class="panel"><div class="toolbar"><strong>Нагрузка и результаты команды</strong></div><div class="table-scroll"><table class="data-table"><thead><tr><th>Сотрудник</th><th class="num">В работе</th><th class="num">Закрыто</th><th class="num">Списано</th><th class="num">Отзывы</th></tr></thead><tbody>${staffRows || '<tr><td colspan="5" class="muted">Нет данных</td></tr>'}</tbody></table></div></section></div><div class="context-stack"><section class="panel content"><div class="card-head"><h2>Оценки клиентов</h2><span class="muted">${a.total_ratings} ${plural(a.total_ratings, ['отзыв', 'отзыва', 'отзывов'])}</span></div><div class="csat-bars">${csatBars}</div></section><section class="panel content"><h2>Заявки по типам</h2>${services.length ? `<div class="stack-bar">${serviceBar}</div><div class="service-list">${serviceRows}</div>` : '<p class="muted">Пока нет данных</p>'}</section>${feedback ? `<section class="activity-panel"><div class="activity-heading"><h2>Последние отзывы</h2><span>${(a.recent_feedback || []).length}</span></div>${feedback}</section>` : ''}</div></div>`;
+  const body = `${stats}<div class="split"><div class="context-stack"><section class="panel content"><div class="card-head"><h2>Соблюдение SLA</h2><span class="legend">Цель от ${target}%</span></div><div class="sla-meters">${meter('Первый ответ', a.sla_response_met_pct, `${frt === '—' ? 'Ответов пока нет' : 'Среднее время первого ответа — ' + frt}`)}${meter('Подготовка оценки', a.sla_estimate_met_pct, 'Оценка трудозатрат отправлена до срока')}${meter('Сдача работы', a.sla_delivery_met_pct, 'Заявка завершена до дедлайна')}</div></section><section class="panel"><div class="toolbar"><strong>Нагрузка и результаты команды</strong></div><div class="table-scroll analytics-team"><table class="data-table"><thead><tr><th>Сотрудник</th><th class="num">В работе</th><th class="num">Закрыто</th><th class="num">Списано</th><th class="num">Отзывы</th></tr></thead><tbody>${staffRows || '<tr><td colspan="5" class="muted">Нет данных</td></tr>'}</tbody></table></div></section></div><div class="context-stack"><section class="panel content"><div class="card-head"><h2>Оценки клиентов</h2><span class="muted">${a.total_ratings} ${plural(a.total_ratings, ['отзыв', 'отзыва', 'отзывов'])}</span></div><div class="csat-bars">${csatBars}</div></section><section class="panel content"><h2>Заявки по типам</h2>${services.length ? `<div class="stack-bar">${serviceBar}</div><div class="service-list">${serviceRows}</div>` : '<p class="muted">Пока нет данных</p>'}</section>${feedback ? `<section class="activity-panel"><div class="activity-heading"><h2>Последние отзывы</h2><span>${(a.recent_feedback || []).length}</span></div>${feedback}</section>` : ''}</div></div>`;
   shell('Аналитика и SLA', `<a class="button" href="/api/analytics/export.csv" download>${icon('download', 16)}Отчёт CSV</a>`, body, { kicker: 'Сроки, качество и нагрузка', lead: 'Сводка по соблюдению SLA, оценкам клиентов и работе команды' });
 }
 function renderGitLinksPanel(ticketId, staff) {
@@ -3173,7 +3196,7 @@ function renderKb() {
   const filtered = q ? articles.filter(a => a.title.toLowerCase().includes(q) || a.content.toLowerCase().includes(q)) : articles;
 
   const cards = filtered.map(a => `
-    <article class="kb-card" data-read-article="${a.id}">
+    <article class="kb-card" tabindex="0" role="button" data-read-article="${a.id}">
       <div class="kb-card-head">
         <span class="kb-cat-badge">${esc(a.category_name)}</span>
         ${a.is_internal ? '<span class="kb-internal-badge">Только для команды</span>' : ''}
@@ -3192,7 +3215,7 @@ function renderKb() {
   const body = `
     <div class="kb-topbar">
       <div class="kb-search-wrap">
-        <input class="field" id="kb-search-input" type="search" placeholder="Поиск по статьям и инструкциям..." value="${esc(state.kbSearch || '')}">
+        <input class="field" id="kb-search-input" aria-label="Поиск по статьям и инструкциям" type="search" placeholder="Поиск по базе знаний" value="${esc(state.kbSearch || '')}">
       </div>
     </div>
     <div class="kb-cat-chips">${chips}</div>
@@ -3217,6 +3240,13 @@ function renderKb() {
     };
   });
 
+  document.querySelector('.kb-grid').addEventListener('keydown', event => {
+    const card = event.target.closest('[data-read-article]');
+    if (card && ['Enter',' '].includes(event.key)) {
+      event.preventDefault();
+      card.click();
+    }
+  });
   const searchInput = document.querySelector('#kb-search-input');
   if (searchInput) {
     searchInput.oninput = (e) => {
@@ -3226,7 +3256,7 @@ function renderKb() {
       const container = document.querySelector('.kb-grid');
       if (container) {
         container.innerHTML = list.map(a => `
-          <article class="kb-card" data-read-article="${a.id}">
+          <article class="kb-card" tabindex="0" role="button" data-read-article="${a.id}">
             <div class="kb-card-head">
               <span class="kb-cat-badge">${esc(a.category_name)}</span>
               ${a.is_internal ? '<span class="kb-internal-badge">Только для команды</span>' : ''}
@@ -3255,7 +3285,7 @@ function renderKbReader() {
   const a = state.kbReadingArticle;
   const staff = state.user.role !== 'customer';
   const actions = `
-    <div style="display:flex;gap:8px">
+    <div class="kb-actions">
       <button class="button" id="kb-back-btn">← Все статьи</button>
       ${staff ? `<button class="button" id="kb-edit-btn">Редактировать</button><button class="button" id="kb-delete-btn" style="color:var(--late)">Удалить</button>` : ''}
     </div>
@@ -3268,7 +3298,6 @@ function renderKbReader() {
         <small class="muted" style="margin-left:auto">${date(a.updated_at)} · ${a.views_count} ${plural(a.views_count,['просмотр','просмотра','просмотров'])}</small>
       </div>
       <section class="panel content">
-        <h1 style="font-size:24px;font-weight:800;margin-bottom:16px">${esc(a.title)}</h1>
         <div class="kb-reader-body">${esc(a.content)}</div>
         <div class="kb-feedback-box" id="kb-feedback-box">
           <div>
@@ -3284,6 +3313,7 @@ function renderKbReader() {
     </div>
   `;
   shell(a.title, actions, body);
+  window.scrollTo({top:0, behavior:'instant'});
   document.querySelector('#kb-back-btn')?.addEventListener('click', () => {
     state.kbReadingArticle = null;
     openKb();

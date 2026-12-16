@@ -28,7 +28,7 @@ async def run():
         # 2. Check brand
         brand_name = await page.inner_text('.brand-name')
         print(f"Brand name detected: {brand_name.strip()}")
-        assert 'Линия' in brand_name, f"Expected Линия, got {brand_name}"
+        assert 'EdVion Desk' in brand_name, f"Expected EdVion Desk, got {brand_name}"
 
         # 3. Test 1.1: Inline task creation in Kanban
         print("Testing 1.1: Inline task creation in Kanban...")
