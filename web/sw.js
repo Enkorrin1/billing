@@ -1,4 +1,4 @@
-const CACHE_NAME = 'linea-v9';
+const CACHE_NAME = 'edvion-desk-11';
 const STATIC_ASSETS = [
   '/?login',
   '/landing',
@@ -9,7 +9,7 @@ const STATIC_ASSETS = [
   '/tasks.js',
   '/manifest.json',
   '/icon.svg',
-  '/icons/icon-192.png',
+  '/icons/icon-192.png?v=edvion',
   '/icons/badge-96.png'
 ];
 
@@ -64,9 +64,9 @@ self.addEventListener('push', (event) => {
   } catch (error) {
     data = { body: event.data ? event.data.text() : '' };
   }
-  event.waitUntil(self.registration.showNotification(data.title ? `Линия · ${data.title}` : 'Линия', {
+  event.waitUntil(self.registration.showNotification(data.title ? `EdVion Desk · ${data.title}` : 'EdVion Desk', {
     body: data.body || 'Новое событие в кабинете',
-    icon: '/icons/icon-192.png',
+    icon: '/icons/icon-192.png?v=edvion',
     badge: '/icons/badge-96.png',
     tag: data.tag,
     renotify: Boolean(data.tag),
