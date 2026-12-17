@@ -19,6 +19,58 @@ class TicketBulkControlTests(unittest.TestCase):
     def ticket_events(self, ticket_id):
         return self.admin.get(f'/api/tickets/{ticket_id}').json()['events']
 
+    def test_ticket_edit_permissions_conflict_and_archive(self):
+        tid = self.make_ticket('Исходное название')
+        url = f'/api/tickets/{tid}'
+        original = self.admin.get(url).json()['ticket']
+        payload = dict(title='Исправленное название', description='Обновлённое описание',
+                       service_type='custom:Проверка', priority='high', updated_at=original['updated_at'])
+        for account in (self.customer, self.employee):
+            self.assertEqual(account.patch(url, json=payload).status_code, 403)
+        self.assertEqual(self.admin.patch(url, json=dict(payload, status='closed')).status_code, 422)
+        self.assertEqual(self.admin.patch(url, json=dict(payload, title='   ')).status_code, 422)
+        self.admin.patch(url, json=payload).raise_for_status()
+        self.assertEqual(self.admin.patch(url, json=dict(payload, title='Старые данные')).status_code, 409)
+        updated = self.admin.get(url).json()['ticket']
+        for field in ('title', 'description', 'priority', 'service_type'):
+            self.assertEqual(updated[field], payload[field])
+        with service.db() as conn:
+            conn.execute("UPDATE tickets SET status='closed' WHERE id=?", (tid,))
+        payload.update(updated_at=updated['updated_at'], description='Уточнение архива')
+        self.admin.patch(url, json=payload).raise_for_status()
+        detail = self.customer.get(url).json()
+        self.assertEqual(detail['ticket']['status'], 'closed')
+        self.assertEqual(detail['ticket']['description'], payload['description'])
+        self.assertEqual(sum(e['kind'] == 'edited' for e in detail['events']), 2)
+
+    def test_reconciliation_separates_payment_and_payout(self):
+        tid = self.make_ticket('Ручная сверка')
+        url = f'/api/tickets/{tid}'
+        endpoint = '/api/billing/reconciliation'
+        row = dict(key='manual-1', minutes=90, period='2026-10', contractor='Исполнитель',
+                   client_paid=1, contractor_paid=0, receipt_rub=4500)
+        snap = self.admin.get(url).json()['ticket']['settlement']
+        data = dict(version=snap['version'], status='working', plan_minutes=120,
+                    agreed_rub=6000, work=[row])
+        for viewer in (self.customer, self.employee):
+            self.assertEqual(viewer.patch(f'{endpoint}/{tid}', json=data).status_code, 403)
+            self.assertEqual(viewer.get(endpoint).status_code, 403)
+        self.assertNotIn('settlement', self.customer.get(url).json()['ticket'])
+        self.admin.patch(f'{endpoint}/{tid}', json=data).raise_for_status()
+        self.assertEqual(self.admin.patch(f'{endpoint}/{tid}', json=data).status_code, 409)
+        result = self.admin.get(endpoint).json()
+        item = next(t for t in result['scope'] if t['ticket_id'] == tid)
+        self.assertEqual((item['status'], item['plan_minutes'], item['agreed_rub']), ('working', 120, 6000))
+        data.update(version=item['version'])
+        row.update(contractor_paid=1, payout_cents=1525)
+        self.admin.patch(f'{endpoint}/{tid}', json=data).raise_for_status()
+        ticket = self.admin.get(url).json()['ticket']
+        entries = ticket['settlement']['work']
+        self.assertEqual(len(entries), 1)
+        self.assertEqual((entries[0]['minutes'], entries[0]['receipt_rub'], entries[0]['payout_cents']), (90, 4500, 1525))
+        self.assertEqual(ticket['actual_minutes'], 0)
+        self.assertEqual(ticket['held_amount_rub'], 0)
+
     def test_bulk_assignment_is_dispatcher_only_and_keeps_skipped_ids(self):
         open_id = self.make_ticket('Bulk assignment available')
         closed_id = self.make_ticket('Bulk assignment closed')

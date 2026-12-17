@@ -19,9 +19,14 @@ class BillingFlag(unittest.TestCase):
         self.client = TestClient(service.app)
         self.assertEqual(self.client.post("/api/register", json={"name": "Flag", "email": "flag@example.com", "password": "password123"}).status_code, 200)
 
-    def test_billing_hidden_by_default(self):
-        with mock.patch.dict(os.environ, {"BILLING_ENABLED": ""}):
-            os.environ.pop("BILLING_ENABLED")
+    def test_billing_enabled_by_default(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("BILLING_ENABLED", None)
+            self.assertTrue(self.client.get("/api/public/settings").json()["billing_enabled"])
+            self.assertEqual(self.client.get("/api/billing/overview").status_code, 200)
+
+    def test_billing_disabled_by_flag(self):
+        with mock.patch.dict(os.environ, {"BILLING_ENABLED": "0"}):
             self.assertFalse(self.client.get("/api/public/settings").json()["billing_enabled"])
             response = self.client.get("/api/billing/overview")
             self.assertEqual(response.status_code, 404)

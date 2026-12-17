@@ -6,6 +6,8 @@ import logging
 import secrets
 import time
 
+import notice_schedule
+
 from fastapi import HTTPException
 
 from .providers import DeliveryError, ProviderClient, config, validate_config
@@ -38,9 +40,30 @@ def claim(engine, providers=None):
                 if user and row["notification"]:
                     pref = conn.execute("SELECT channel FROM bot_preferences WHERE user_id=?", (user["id"],)).fetchone()
                     allowed = bool(pref and pref["channel"] in (row["provider"], "both"))
+                    notice = payload.get("_notice", {})
+                    if (allowed and notice_schedule.quiet(conn, user["id"]) and
+                            not notice_schedule.bypass(conn, engine.desk, user["id"], row["context_kind"],
+                                                       row["context_id"], notice.get("kind"), notice.get("reminder"))):
+                        items = notice.get("items", [])
+                        if notice.get("id"):
+                            items = [{"target": row["context_kind"], "record": row["context_id"],
+                                      "id": notice["id"], "reminder": notice.get("reminder")}]
+                        notice_schedule.store(conn, user["id"], row["provider"], items)
+                        allowed = False
+                    elif allowed and "items" in notice:
+                        groups = notice_schedule.resolve(conn, engine.desk, user, row["provider"], notice["items"])
+                        allowed = bool(groups)
+                        if allowed:
+                            payload = notice_schedule.bot_message(groups, engine.desk.public_base())
                 if user and row["context_kind"]:
                     try:
-                        engine.check_context(conn, user, row["context_kind"], row["context_id"])
+                        if row["notification"] and row["context_kind"] == "ticket":
+                            record = engine.desk.ticket_for(conn, row["context_id"], user, write=False)
+                        else:
+                            record = engine.check_context(conn, user, row["context_kind"], row["context_id"])
+                        notice = payload.pop("_notice", None)
+                        if notice and not engine.desk.valid_notice(conn, user, row["context_kind"], record, notice, row["provider"]):
+                            allowed = False
                     except HTTPException:
                         allowed = False
                 if not allowed:

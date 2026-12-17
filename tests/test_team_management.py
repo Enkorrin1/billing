@@ -30,6 +30,17 @@ class TeamManagement(unittest.TestCase):
         response=self.admin.put(f'/api/team/clients/{cid or self.cid}',json={'members':[{'user_id':uid or self.uid,'responsibility':role}]})
         self.assertEqual(response.status_code,200,response.text)
 
+    def test_client_editor_cannot_grant_estimate_review(self):
+        self.config(permissions=['clients'])
+        self.assign()
+        path = f'/api/team/clients/{self.cid}'
+        own_pm = {'user_id': self.uid, 'responsibility': 'project_manager'}
+        self.assertEqual(self.employee.put(path, json={'members': [own_pm]}).status_code, 403)
+        self.assign(role='project_manager')
+        other = {'user_id': self.second, 'responsibility': 'technical'}
+        self.assertEqual(self.employee.put(path, json={'members': [own_pm, other]}).status_code, 200)
+        self.assertEqual(self.employee.put(path, json={'members': [other]}).status_code, 403)
+
     def task(self,**changes):
         payload={'customer_id':self.cid,'title':'Prepare solution','owner_id':self.uid,'description':'Clear result','planned_minutes':120,
                  'due_at':(datetime.now(timezone.utc)+timedelta(days=1)).isoformat()}

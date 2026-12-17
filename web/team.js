@@ -1,5 +1,6 @@
 /* Shared team workspace. Functions and access are deliberately separate. */
 const TeamUI = (() => {
+  let dealQuery = '', meetingQuery = '', myDeals = false, myMeetings = false, compactDeals = null;
   let tab = 'people', search = '', onlyMine = false, peopleFilter = 'active', auditRows = null, meetingFilter = 'all';
   const availability = {available:'На работе',vacation:'В отпуске',sick:'Больничный',away:'Отсутствует'};
   const tabs = {people:'Сотрудники',clients:'Доступ к клиентам',functions:'Функции',audit:'История'};
@@ -19,7 +20,9 @@ const TeamUI = (() => {
   const functionsField = selected => `<fieldset class="team-fieldset"><legend>Функции в команде</legend><div class="team-check-grid">${data().functions.filter(f=>f.active).map(f=>`<label class="team-check"><input type="checkbox" name="functions" value="${esc(f.code)}" ${selected.includes(f.code)?'checked':''}><span>${esc(f.name)}<small>${esc(f.category)}</small></span></label>`).join('')}</div><p class="muted">Можно совмещать несколько функций. Права доступа задаются отдельно.</p></fieldset>`;
   const participantsField = selected => `<fieldset class="team-fieldset"><legend>Участники команды</legend><div class="team-check-grid">${data().people.filter(p=>p.active||selected.includes(p.id)).map(p=>`<label class="team-check"><input type="checkbox" name="participants" value="${p.id}" ${selected.includes(p.id)?'checked':''}><span>${esc(p.name)}</span></label>`).join('')}</div></fieldset>`;
 
-  function reset() {tab='people';search='';onlyMine=false;peopleFilter='active';auditRows=null;meetingFilter='all';document.querySelector('#team-dialog')?.remove();}
+  let activeSection='';
+  function enterSection(next){if(activeSection!==next){search='';onlyMine=false;activeSection=next}}
+  function reset() {activeSection='';dealQuery=meetingQuery='';myDeals=myMeetings=false;compactDeals=null;tab='people';search='';onlyMine=false;peopleFilter='active';auditRows=null;meetingFilter='all';document.querySelector('#team-dialog')?.remove();}
   async function reload() {
     const uid=state.user?.id;
     const fresh=await api('/team');
@@ -29,9 +32,10 @@ const TeamUI = (() => {
     // Keep current-user access badges in sync after an administrative edit.
     const me=fresh.people.find(p=>p.id===uid);
     if(me){state.user.is_manager=me.is_manager;if(state.profile)Object.assign(state.profile,{functions:me.functions,job_title:me.job_title});}
-    if(['team','tasks','notifications','meetings','deals'].includes(state.view))window.render();if(state.view==='task')await TasksUI.softRefresh();
+    if(state.view==='dashboard')scheduleDashboardRefresh();else if(['team','tasks','notifications','meetings','deals'].includes(state.view))window.render();if(state.view==='task')await TasksUI.softRefresh();
   }
   function render() {
+    enterSection('render');
     const d=data();
     if(!d){shell('Настройки команды','',`<section class="panel">${empty('Данные команды недоступны','Повторите загрузку.')}<button class="button" id="team-retry">Повторить</button></section>`);document.querySelector('#team-retry').onclick=()=>reload().catch(e=>toast(e.message,'error'));return;}
     const visibleTabs=Object.entries(tabs).filter(([key])=>key!=='audit'||d.can_dispatch);
@@ -188,7 +192,16 @@ const TeamUI = (() => {
   }
   async function changeAvailability(uid,active,replacement,node,transfer=false){try{await api(`/staff/${uid}/availability`,{method:'PATCH',body:JSON.stringify({active,replacement_id:replacement,transfer_work:transfer})});node.close();node.remove();await reload();await refresh();toast(transfer?'Обязанности переданы, доступ сохранён':active?'Доступ восстановлен':'Доступ отключён, обязанности переданы');}catch(e){toast(e.message,'error');}}
   function clientDialog(c) {
-    const body=Object.entries(data().client_roles).filter(([k])=>k!=='specialist').map(([k,label])=>`<label>${label}<select class="field" name="role_${k}">${personOptions(c.members.find(m=>m.responsibility===k)?.user_id)}</select></label>`).join('');
+    const body=Object.entries(data().client_roles).filter(([k])=>k!=='specialist').map(([k,label])=>{
+      const uid = c.members.find(m=>m.responsibility===k)?.user_id;
+      if (k === 'project_manager' && !data().can_dispatch) {
+        return `<label>${label}<span>${uid ? esc(name(uid)) : 'Не назначен'}</span>
+          <input type="hidden" name="role_project_manager" value="${uid || ''}">
+          <small>Назначает администратор или менеджер.</small></label>`;
+      }
+      return `<label>${label}<select class="field" name="role_${k}">${personOptions(uid)}</select>
+        ${k === 'project_manager' ? '<small>PM видит заявки клиента с оценками и может вернуть оценку исполнителю или отправить клиенту.</small>' : ''}</label>`;
+    }).join('');
     dialog('Команда клиента · '+c.name,`<div class="form">${body}<fieldset class="team-fieldset"><legend>Другие участники</legend><div class="team-check-grid">${data().people.filter(p=>p.active).map(p=>`<label class="team-check"><input type="checkbox" name="specialists" value="${p.id}" ${c.members.some(m=>m.user_id===p.id&&m.responsibility==='specialist')?'checked':''}>${esc(p.name)}</label>`).join('')}</div></fieldset><p class="muted">Один человек может совмещать обязанности. Назначения открывают рабочие записи клиента в пределах настроенных прав; доступ к личным заявкам и финансам проверяется отдельно.</p></div>`,async fd=>{const members=Object.keys(data().client_roles).filter(k=>k!=='specialist'&&fd.get('role_'+k)).map(k=>({user_id:Number(fd.get('role_'+k)),responsibility:k}));members.push(...fd.getAll('specialists').map(id=>({user_id:Number(id),responsibility:'specialist'})));return api(`/team/clients/${c.id}`,{method:'PUT',body:JSON.stringify({members})});});
   }
   function workDialog(kind,r=null,defaults={}) {
@@ -228,10 +241,20 @@ const TeamUI = (() => {
     }catch(e){toast(e.message,'error');}
   }
   
+
+  function updateSearch(event, draw) {
+    const {id, selectionStart, selectionEnd} = event.target;
+    draw();
+    const field = document.getElementById(id);
+    field?.focus({preventScroll:true});
+    field?.setSelectionRange(selectionStart, selectionEnd);
+  }
+
   function renderDeals() {
+    enterSection('renderDeals');
     const d = data();
     if (!d) {
-      shell('CRM и Сделки', '', `<section class="panel">${empty('Данные сделок недоступны', 'Повторите загрузку.')}<button class="button" id="crm-retry">Повторить</button></section>`);
+      shell('CRM и сделки', '', `<section class="panel">${empty('Данные сделок недоступны', 'Повторите загрузку.')}<button class="button" id="crm-retry">Повторить</button></section>`);
       document.querySelector('#crm-retry').onclick = () => reload().catch(e => toast(e.message, 'error'));
       return;
     }
@@ -245,32 +268,37 @@ const TeamUI = (() => {
       lost: { label: 'Сделка проиграна', color: '#94a3b8' }
     };
     let items = d.deals || [];
-    if (onlyMine) items = items.filter(r => r.owner_id === state.user.id);
-    const query = search.trim().toLocaleLowerCase('ru-RU');
-    if (query) items = items.filter(r => [r.title, r.customer_name, name(r.owner_id), r.next_action, r.proposal].join(' ').toLocaleLowerCase('ru-RU').includes(query));
+    if (myDeals) items = items.filter(r => r.owner_id === state.user.id);
+    const query = dealQuery.trim().toLocaleLowerCase('ru-RU');
+    if (query) items = items.filter(r => [r.id, r.title, r.customer_name, name(r.owner_id), r.next_action, r.proposal].join(' ').toLocaleLowerCase('ru-RU').includes(query));
 
-    const totalWon = (d.deals || []).filter(r => r.stage === 'won').length;
-    const inWork = (d.deals || []).filter(r => !['won', 'lost'].includes(r.stage)).length;
+    const compact = compactDeals ?? matchMedia('(max-width: 760px)').matches;
+    const totalWon = items.filter(r => r.stage === 'won').length;
+    const inWork = items.filter(r => !['won', 'lost'].includes(r.stage)).length;
 
     const body = `
       <div class="team-toolbar bitrix-crm-toolbar">
         <label class="team-search">
           ${icon('search', 16)}
           <span class="visually-hidden">Поиск сделок</span>
-          <input id="crm-search" type="search" placeholder="Поиск по сделке, клиенту, шагу или ответственным..." value="${esc(search)}">
+          <input id="crm-search" type="search" placeholder="Сделка, №, клиент или ответственный" value="${esc(dealQuery)}">
         </label>
         <div class="crm-toolbar-right">
-          <label class="team-check"><input type="checkbox" id="crm-only-mine" ${onlyMine ? 'checked' : ''}>Только мои сделки</label>
+          <label class="team-check"><input type="checkbox" id="crm-only-mine" ${myDeals ? 'checked' : ''}>Только мои сделки</label>
+          ${query || myDeals ? '<button class="button small" id="crm-reset">Сбросить фильтры</button>' : ''}
+          <button class="button small" id="crm-layout">${compact ? 'Показать воронку' : 'Показать списком'}</button>
           <div class="crm-funnel-stats">
             <span class="badge" title="Сделок в работе">В работе: <strong>${inWork}</strong></span>
             <span class="badge closed" title="Выиграно сделок">Выиграно: <strong>${totalWon}</strong></span>
           </div>
         </div>
       </div>
-      <section class="task-board bitrix-board bitrix-crm-board" aria-label="Воронка сделок">
+      ${!items.length && (query || myDeals || compact) ? empty('Сделок не найдено', query || myDeals ? 'Измените запрос или сбросьте фильтры.' : 'Здесь появятся доступные вам сделки.') : ''}
+      <section class="task-board ${compact ? 'crm-list' : 'bitrix-board bitrix-crm-board'}" aria-label="Воронка сделок">
         ${Object.entries(stages).map(([stageKey, meta]) => {
           const rows = items.filter(r => r.stage === stageKey);
-          return `<section class="task-board-column bitrix-column" data-drop-stage="${stageKey}" aria-label="${meta.label}">
+          if (!rows.length && (compact || !items.length && (query || myDeals))) return '';
+          return `<section class="task-board-column ${compact ? '' : 'bitrix-column'}" data-drop-stage="${stageKey}" aria-label="${meta.label}">
             <header class="bitrix-col-header" style="background:${meta.color};color:#fff">
               <div class="bitrix-col-title-wrap">
                 <span class="bitrix-col-name">${meta.label}</span>
@@ -287,8 +315,8 @@ const TeamUI = (() => {
                   </div>
                   <button class="task-title-button bitrix-title-btn" data-edit-work="deals:${r.id}">
                     <strong>${esc(r.title)}</strong>
-                    <span class="task-client-badge" data-deal-filter-client="${esc(r.customer_name)}" role="button" title="Фильтровать по клиенту ${esc(r.customer_name)}">${icon('building', 11)} ${esc(r.customer_name)}</span>
                   </button>
+                  <button type="button" class="task-client-badge" data-deal-filter-client="${esc(r.customer_name)}" title="Фильтровать по клиенту ${esc(r.customer_name)}">${icon('building', 11)} ${esc(r.customer_name)}</button>
                   <div class="deal-next-action-box">
                     <small class="deal-action-label">Следующий шаг:</small>
                     <p class="deal-action-text">${esc(r.next_action)}</p>
@@ -316,55 +344,62 @@ const TeamUI = (() => {
       </section>
     `;
 
-    shell('CRM и Сделки', can('sales') ? `<button class="button primary bitrix-btn-top" id="crm-add-deal">${icon('plus', 15)}<span>Новая сделка</span></button>` : '', body, {
+    shell('CRM и сделки', can('sales') ? `<button class="button primary bitrix-btn-top" id="crm-add-deal">${icon('plus', 15)}<span>Новая сделка</span></button>` : '', body, {
       kicker: 'CRM · Воронка продаж',
       lead: 'Ведение клиентов по стадиям сделок, фиксация договорённостей и передача выигранных заказов в работу.'
     });
 
+    document.querySelector('#crm-layout').onclick = () => { compactDeals = !compact; renderDeals(); };
+    document.querySelector('#crm-reset')?.addEventListener('click', () => { dealQuery = ''; myDeals = false; renderDeals(); });
     document.querySelector('#crm-add-deal')?.addEventListener('click', () => workDialog('deals'));
-    document.querySelector('#crm-search')?.addEventListener('input', e => { search = e.target.value; renderDeals(); });
-    document.querySelector('#crm-only-mine')?.addEventListener('change', e => { onlyMine = e.target.checked; renderDeals(); });
+    document.querySelector('#crm-search')?.addEventListener('input', e => { dealQuery = e.target.value; updateSearch(e, renderDeals); });
+    document.querySelector('#crm-only-mine')?.addEventListener('change', e => { myDeals = e.target.checked; renderDeals(); });
     document.querySelectorAll('[data-stage-quick]').forEach(b => b.onclick = () => workDialog('deals', null, { status: b.dataset.stageQuick }));
     document.querySelectorAll('[data-deal-filter-client]').forEach(el => {
       el.onclick = e => {
         e.stopPropagation();
-        search = el.dataset.dealFilterClient;
+        dealQuery = el.dataset.dealFilterClient;
         renderDeals();
-        toast('Фильтр по клиенту: ' + search);
+        toast('Фильтр по клиенту: ' + dealQuery);
       };
     });
     bind();
   }
 
   function renderMeetings() {
+    enterSection('renderMeetings');
     const d = data();
     if (!d) {
-      shell('Календарь и Встречи', '', `<section class="panel">${empty('Данные встреч недоступны', 'Повторите загрузку.')}<button class="button" id="meetings-retry">Повторить</button></section>`);
+      shell('Календарь и встречи', '', `<section class="panel">${empty('Данные встреч недоступны', 'Повторите загрузку.')}<button class="button" id="meetings-retry">Повторить</button></section>`);
       document.querySelector('#meetings-retry').onclick = () => reload().catch(e => toast(e.message, 'error'));
       return;
     }
     let items = d.meetings || [];
-    if (onlyMine) items = items.filter(r => r.host_id === state.user.id || r.organizer_id === state.user.id || (r.participants || []).includes(state.user.id));
-    const query = search.trim().toLocaleLowerCase('ru-RU');
+    if (myMeetings) items = items.filter(r => r.host_id === state.user.id || r.organizer_id === state.user.id || (r.participants || []).includes(state.user.id));
+    const query = meetingQuery.trim().toLocaleLowerCase('ru-RU');
     if (query) items = items.filter(r => [r.title, r.customer_name, name(r.host_id), r.agenda, r.summary, r.next_steps].join(' ').toLocaleLowerCase('ru-RU').includes(query));
 
-    items = [...items].sort((a,b) => (a.status !== 'planned' ? 1 : 0) - (b.status !== 'planned' ? 1 : 0) || (new Date(a.starts_at || '9999-01-01').getTime() - new Date(b.starts_at || '9999-01-01').getTime()));
-
-    if (meetingFilter !== 'all') items = items.filter(m => m.status === meetingFilter);
-    const planned = items.filter(m => m.status === 'planned');
-    const held = items.filter(m => m.status === 'held');
-    const cancelled = items.filter(m => m.status === 'cancelled');
-    const missed = items.filter(m => m.status === 'missed');
+    const now = Date.now();
+    const ended = m => Date.parse(m.starts_at) + Number(m.duration_minutes || 0) * 60000 <= now;
+    const byDate = (a,b) => Date.parse(a.starts_at) - Date.parse(b.starts_at);
+    if (meetingFilter === 'review') items = items.filter(m => m.status === 'planned' && ended(m));
+    else if (meetingFilter !== 'all') items = items.filter(m => m.status === meetingFilter);
+    items = [...items].sort(byDate);
+    const planned = items.filter(m => m.status === 'planned' && !ended(m));
+    const review = items.filter(m => m.status === 'planned' && ended(m)).reverse();
+    const held = items.filter(m => m.status === 'held').reverse();
+    const cancelled = items.filter(m => m.status === 'cancelled').reverse();
+    const missed = items.filter(m => m.status === 'missed').reverse();
 
     const cardHtml = r => {
-      const isPast = new Date(r.starts_at) < new Date();
+      const isPast = ended(r);
       return `
         <article class="meeting-card panel bitrix-meeting-card ${r.status}">
           <div class="meeting-card-head">
             <div class="meeting-datetime">
               <span class="meeting-date-badge ${r.status === 'planned' && isPast ? 'late' : ''}">${dateTime(r.starts_at)}</span>
               <span class="meeting-duration">${r.duration_minutes} мин</span>
-              <span class="badge ${r.status === 'held' ? 'closed' : r.status === 'planned' ? 'working' : ''}">${r.status === 'held' ? 'Проведена' : r.status === 'planned' ? 'Запланирована' : r.status === 'missed' ? 'Не состоялась' : 'Отменена'}</span>
+              <span class="badge ${r.status === 'held' ? 'closed' : r.status === 'planned' ? 'working' : ''}">${r.status === 'held' ? 'Проведена' : r.status === 'planned' ? (isPast ? 'Итог не указан' : 'Запланирована') : r.status === 'missed' ? 'Не состоялась' : 'Отменена'}</span>
             </div>
             <div class="meeting-actions-top">
               <button class="button small" data-edit-work="meetings:${r.id}">${r.can_edit ? 'Изменить' : 'Подробнее'}</button>
@@ -440,18 +475,14 @@ const TeamUI = (() => {
         <label class="team-search">
           ${icon('search', 16)}
           <span class="visually-hidden">Поиск встреч</span>
-          <input id="meetings-search" type="search" placeholder="Поиск по теме, клиенту, повестке..." value="${esc(search)}">
+          <input id="meetings-search" type="search" placeholder="Поиск по теме, клиенту, повестке..." value="${esc(meetingQuery)}">
         </label>
-        <label>Статус встречи<select class="field" id="meetings-status-filter">${selectOptions({all:'Все встречи',planned:'Запланированные',held:'Проведённые',cancelled:'Отменённые',missed:'Не состоявшиеся'},meetingFilter)}</select></label>
-        <label class="team-check"><input type="checkbox" id="meetings-only-mine" ${onlyMine ? 'checked' : ''}>Только мои встречи</label>
+        <label>Статус встречи<select class="field" id="meetings-status-filter">${selectOptions({all:'Все встречи',planned:'Запланированные',review:'Без итога',held:'Проведённые',cancelled:'Отменённые',missed:'Не состоявшиеся'},meetingFilter)}</select></label>
+        <label class="team-check"><input type="checkbox" id="meetings-only-mine" ${myMeetings ? 'checked' : ''}>Только мои встречи</label>
+        ${query || myMeetings || meetingFilter !== 'all' ? '<button class="button small" id="meetings-reset">Сбросить фильтры</button>' : ''}
       </div>
       <div class="meetings-layout">
-        ${meetingFilter === 'all' || meetingFilter === 'planned' ? `<section class="meetings-section">
-          <h2 class="meetings-section-title">Предстоящие встречи (${planned.length})</h2>
-          <div class="meetings-grid">
-            ${planned.map(cardHtml).join('') || '<div class="empty">Нет запланированных встреч. Запланируйте встречу с клиентом.</div>'}
-          </div>
-        </section>` : ''}
+        ${[[planned,'Ближайшие встречи'],[review,'Время встречи прошло · итог не указан']].map(([rows,label]) => rows.length ? `<section class="meetings-section"><h2 class="meetings-section-title">${label} (${rows.length})</h2><div class="meetings-grid">${rows.map(cardHtml).join('')}</div></section>` : '').join('')}
         ${held.length ? `
           <section class="meetings-section" style="margin-top:32px">
             <h2 class="meetings-section-title">Проведённые встречи (${held.length})</h2>
@@ -461,19 +492,20 @@ const TeamUI = (() => {
           </section>
         ` : ''}
         ${[[cancelled,'Отменённые встречи'],[missed,'Не состоявшиеся встречи']].map(([rows,label]) => rows.length ? `<section class="meetings-section"><h2 class="meetings-section-title">${label} (${rows.length})</h2><div class="meetings-grid">${rows.map(cardHtml).join('')}</div></section>` : '').join('')}
-        ${!items.length && meetingFilter !== 'all' ? '<div class="empty">Встреч с этим статусом нет.</div>' : ''}
+        ${!items.length ? empty('Встреч не найдено', query || myMeetings || meetingFilter !== 'all' ? 'Измените запрос или сбросьте фильтры.' : 'Здесь появятся доступные вам встречи.') : ''}
       </div>
     `;
 
-    shell('Календарь и Встречи', can('meetings') ? `<button class="button primary bitrix-btn-top" id="meetings-add-btn">${icon('plus', 15)}<span>Запланировать встречу</span></button>` : '', body, {
+    shell('Календарь и встречи', can('meetings') ? `<button class="button primary bitrix-btn-top" id="meetings-add-btn">${icon('plus', 15)}<span>Запланировать встречу</span></button>` : '', body, {
       kicker: 'Совместная работа · Календарь',
       lead: 'Планирование созвонов, повестка, протоколы встреч и формирование задач по итогам обсуждений.'
     });
 
+    document.querySelector('#meetings-reset')?.addEventListener('click', () => { meetingQuery = ''; myMeetings = false; meetingFilter = 'all'; renderMeetings(); });
     document.querySelector('#meetings-status-filter')?.addEventListener('change', e => { meetingFilter = e.target.value; renderMeetings(); });
     document.querySelector('#meetings-add-btn')?.addEventListener('click', () => workDialog('meetings'));
-    document.querySelector('#meetings-search')?.addEventListener('input', e => { search = e.target.value; renderMeetings(); });
-    document.querySelector('#meetings-only-mine')?.addEventListener('change', e => { onlyMine = e.target.checked; renderMeetings(); });
+    document.querySelector('#meetings-search')?.addEventListener('input', e => { meetingQuery = e.target.value; updateSearch(e, renderMeetings); });
+    document.querySelector('#meetings-only-mine')?.addEventListener('change', e => { myMeetings = e.target.checked; renderMeetings(); });
     bind();
   }
 

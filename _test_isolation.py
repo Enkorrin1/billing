@@ -252,3 +252,4 @@ def initialize_test_process() -> None:
         os.environ.pop(name, None)
     os.environ.update(env)
     install_sqlite_write_guard(_environment_protected_paths(env))
+

@@ -73,6 +73,28 @@ class BillingFinanceJourneyTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def test_dashboard_pending_documents_respect_scope_and_payment(self):
+        path = "/api/billing/attention"
+        self.assertEqual(self.worker.get(path).status_code, 403)
+        self.assertEqual(self.customer_b.get(path).json(), {"visible": True})
+        documents = []
+        for amount in (1000, 2000, 3000, 4000):
+            response = self.customer_a.post("/api/billing/invoices", json={
+                "doc_type": "invoice", "client_type": "user",
+                "client_id": self.ids["client_a"], "amount_rub": amount,
+            })
+            self.assertEqual(response.status_code, 201)
+            documents.append(response.json()["id"])
+        pending = self.customer_a.get(path).json()["invoice"]
+        self.assertEqual((pending["count"], pending["total"]), (4, 10000))
+        self.assertEqual(len(pending["documents"]), 3)
+        self.assertNotIn("client_name", pending["documents"][0])
+        self.assertNotIn("invoice", self.customer_b.get(path).json())
+        self.assertEqual(self.admin.get(path).json()["invoice"]["count"], 4)
+        self.assertEqual(self.admin.patch(f"/api/billing/invoices/{documents[0]}/status",
+                                          json={"status": "paid"}).status_code, 200)
+        self.assertEqual(self.customer_a.get(path).json()["invoice"]["total"], 9000)
+
     def test_customer_billing_and_internal_usd_payout_are_scoped_and_idempotent(self):
         # Client A funds a RUB balance. Replaying payment must not duplicate the deposit.
         invoice_a = self.customer_a.post(

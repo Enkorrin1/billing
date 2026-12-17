@@ -40,6 +40,50 @@ class PmBillingTests(unittest.TestCase):
         # Set client hourly rate to 3000 RUB
         self.admin.patch(f"/api/billing/clients/user/{self.client_id}", json={"hourly_rate_rub": 3000})
 
+    def test_project_manager_review_scope_and_revocation(self):
+        with service.db() as conn:
+            pm_id = service.create_user(conn, "PM", "pm@example.com", "password123", "employee")["id"]
+            other_id = service.create_user(conn, "Other", "other@example.com", "password123", "customer")["id"]
+            conn.execute("INSERT INTO client_team VALUES(?,?,'project_manager')", (self.client_id, pm_id))
+            conn.execute("INSERT INTO client_team VALUES(?,?,'technical')", (other_id, pm_id))
+        pm = TestClient(service.app)
+        pm.post("/api/login", json={"email": "pm@example.com", "password": "password123"}).raise_for_status()
+        other = TestClient(service.app)
+        other.post("/api/login", json={"email": "other@example.com", "password": "password123"}).raise_for_status()
+
+        def create(customer, author, uid):
+            tid = customer.post("/api/tickets", json={"title": "Проверка доступа", "description": "Настроить форму"}).json()["id"]
+            url = f"/api/tickets/{tid}"
+            self.admin.patch(url + "/assignee", json={"assignee_id": uid}).raise_for_status()
+            est = author.post(url + "/estimates", json={"effort_minutes": 60, "assessment_minutes": 5}).json()
+            return tid, url, url + f"/estimates/{est['id']}/pm-review"
+
+        tid, url, review = create(self.client, self.worker, self.worker_id)
+        foreign, foreign_url, foreign_review = create(other, self.worker, self.worker_id)
+        _, _, own_review = create(self.client, pm, pm_id)
+        self.assertEqual(pm.get(foreign_url).status_code, 404)
+        self.assertNotIn(foreign, [t["id"] for t in pm.get("/api/tickets").json()])
+        self.assertEqual(pm.post(foreign_review, json={}).status_code, 403)
+        self.assertEqual(pm.post(own_review, json={}).status_code, 403)
+        self.assertEqual(pm.patch(url + "/assignee", json={"assignee_id": pm_id}).status_code, 403)
+        ticket = pm.get(url).json()["ticket"]
+        self.assertTrue(ticket["can_review_estimate"])
+        self.assertFalse(ticket["can_write"])
+        self.assertEqual([d["ticket_id"] for d in pm.get("/api/decisions").json() if d["kind"] == "pm_estimate"], [tid])
+        self.assertEqual([n["ticket_id"] for n in pm.get("/api/notifications").json() if n["kind"] == "estimate_pm"], [tid])
+        pm.post(review, json={"action": "reject_to_performer", "comment": "Внутренний комментарий"}).raise_for_status()
+        self.assertEqual(self.client.get(url).json()["estimates"], [])
+        self.assertIn("Внутренний комментарий", self.worker.get(url).text)
+        self.assertEqual(pm.post(review, json={}).status_code, 409)
+        updated = self.worker.post(url + "/estimates", json={"effort_minutes": 90, "assessment_minutes": 5}).json()
+        review = url + f"/estimates/{updated['id']}/pm-review"
+        with service.db() as conn:
+            conn.execute("DELETE FROM client_team WHERE user_id=?", (pm_id,))
+        self.assertEqual(pm.post(review, json={}).status_code, 403)
+        self.assertEqual(pm.get(url).status_code, 404)
+        self.assertNotIn(tid, [n["ticket_id"] for n in pm.get("/api/notifications").json()])
+        self.admin.post(review, json={"action": "send_to_customer"}).raise_for_status()
+
     def test_estimate_pm_markup_custom_amount_and_customer_blindness_to_hours(self):
         # 1. Customer creates ticket
         t = self.client.post("/api/tickets", json={"title": "Доработка API", "description": "Сделать эндпоинт"}).json()

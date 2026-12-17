@@ -1,5 +1,5 @@
 const app = document.querySelector('#app');
-const state = { user: null, profile: null, tickets: [], chats: [], queue: [], staff: [], customers: [], organizations: [], notifications: [], current: null, currentChat: null, view: 'tickets', filter: 'all', priorityFilter: 'all', search: '', authMode: 'login', error: '', internalNotes: [], cannedResponses: [], analytics: null, kbCategories: [], kbArticles: [], kbActiveCategory: null, kbSearch: '', kbReadingArticle: null, kbEditingArticle: null, gitLinks: [], webhooks: [], billing: null, billingTab: 'docs', billingFilter: 'all', billingModal: null, owner: 'all', queueScope: 'all', queueSource: 'all', queueGroup: null, detailTab: 'messages', chatSearch: '', inboxSection: 'general', ticketChatSearch: '', waiting: [], replyTo: null, specialists: [], selectedTickets: new Set() };
+const state = { user: null, profile: null, tickets: [], chats: [], queue: [], staff: [], customers: [], organizations: [], notifications: [], current: null, currentChat: null, view: 'dashboard', filter: 'all', priorityFilter: 'all', search: '', authMode: 'login', error: '', internalNotes: [], cannedResponses: [], analytics: null, kbCategories: [], kbArticles: [], kbActiveCategory: null, kbSearch: '', kbReadingArticle: null, kbEditingArticle: null, gitLinks: [], webhooks: [], billing: null, billingTab: 'docs', billingFilter: 'all', billingModal: null, owner: 'all', queueScope: 'all', queueSource: 'all', queueGroup: null, detailTab: 'messages', chatSearch: '', inboxSection: 'all', spacesCollapsed:true, ticketChatSearch: '', waiting: [], replyTo: null, specialists: [], selectedTickets: new Set() };
 
 async function claimTicket(id) {
   try {
@@ -37,6 +37,8 @@ const avatar = (person, extra='') => `<span class="person-avatar ${extra}">${per
 const date = value => new Date(value).toLocaleString('ru-RU', {day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
 const statusChipNames = { new: 'Новые', working: 'В работе', waiting: 'Ожидают', done: 'На проверке', closed: 'Закрыты' };
 const ICONS = {
+  star: '<path d="m12 2.7 2.9 6 6.7 1-4.8 4.7 1.1 6.6-5.9-3.1L6.1 21l1.1-6.6-4.8-4.7 6.7-1z"/>',
+  dashboard: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   queue: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
   ticket: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>',
   chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
@@ -145,12 +147,17 @@ function openPalette() {
   const pages = [
     ...[...document.querySelectorAll('aside [data-nav]')].map(b => ({ group: 'Разделы', svg: b.querySelector('svg')?.outerHTML || '', label: b.querySelector('span')?.textContent || '', run: () => b.click() })),
     { group: 'Разделы', svg: icon('bell'), label: 'Уведомления', run: () => setView('notifications') },
-    { group: 'Разделы', svg: icon('user'), label: 'Мой профиль', run: () => setView('profile') },
+    ...(staff ? [{ group: 'Действия', svg: icon('ticket'), label: 'Создать заявку', run: () => setView('new') }] : []),
     { group: 'Действия', svg: icon('plus'), label: staff?'Создать задачу':'Создать заявку', run: () => staff?TasksUI.quickCreate():setView('new') },
     ...(staff ? [] : [{ group: 'Действия', svg: icon('help'), label: 'Открыть гайд по кабинету', run: () => { state.guideQuery='';state.guideTopic='start';setView('guide'); } }]),
     { group: 'Действия', svg: icon(effectiveTheme() === 'dark' ? 'sun' : 'moon'), label: effectiveTheme() === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему', run: () => toggleTheme() },
   ].map(item => ({ ...item, hay: item.label.toLocaleLowerCase('ru-RU') }));
-  const tickets = state.tickets.slice().sort((a, b) => b.updated_at.localeCompare(a.updated_at)).map(t => ({ group: 'Заявки', svg: icon('ticket'), label: `№${t.id} · ${t.title}`, hint: statusNames[t.status], run: () => openTicket(t.id), hay: [t.id, t.title, t.customer_name, t.customer_company].join(' ').toLocaleLowerCase('ru-RU') }));
+  const shortcuts = ticketShortcuts();
+  const quick = [...new Set([...shortcuts.pinned, ...shortcuts.recent])].slice(0, 5).map(t => ({
+    group: 'Быстрый доступ', svg: icon(shortcuts.pinned.includes(t) ? 'star' : 'clock'),
+    label: `№${t.id} · ${t.title}`, hint: statusNames[t.status], run: () => openTicket(t.id)
+  }));
+  const tickets = state.tickets.slice().sort((a, b) => b.updated_at.localeCompare(a.updated_at)).map(t => ({ id: t.id, group: 'Заявки', svg: icon('ticket'), label: `№${t.id} · ${t.title}`, hint: statusNames[t.status], run: () => openTicket(t.id), hay: [t.id, t.title, t.customer_name, t.customer_company, t.assignee_name, t.description].join(' ').toLocaleLowerCase('ru-RU') }));
   const tasks = staff ? (state.teamWorkspace?.tasks||[]).map(t=>({group:'Задачи',svg:icon('check'),label:`№${t.id} · ${t.title}`,hint:({new:'Новая',working:'В работе',review:'На проверке',done:'Выполнена',cancelled:'В архиве'})[t.status],run:()=>TasksUI.open(t.id),hay:[t.id,t.title,t.description].join(' ').toLocaleLowerCase('ru-RU')})):[];
   const chats = staff ? state.chats.map(c => ({ group: 'Чаты', svg: icon('chat'), label: c.customer_name, hint: c.last_message || '', run: () => openChat(c.id), hay: [c.customer_name, c.last_message].join(' ').toLocaleLowerCase('ru-RU') })) : [];
   document.body.insertAdjacentHTML('beforeend', `<div class="palette-backdrop"><div class="palette" role="dialog" aria-modal="true" aria-label="Быстрый переход"><div class="palette-search">${icon('search', 18)}<input id="palette-input" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" autocomplete="off" aria-label="Поиск по кабинету" placeholder="${staff ? 'Найти задачу, заявку, чат или раздел…' : 'Найти заявку или раздел…'}"><kbd>Esc</kbd></div><div class="palette-list" id="palette-list" role="listbox" aria-label="Результаты"></div><div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> выбрать</span><span><kbd>Enter</kbd> открыть</span><span><kbd>Esc</kbd> закрыть</span></div></div></div>`);
@@ -169,8 +176,14 @@ function openPalette() {
   };
   const search = () => {
     const q = input.value.trim().toLocaleLowerCase('ru-RU').replace(/^[#№]\s*(?=\d)/, '');
-    const match = item => !q || item.hay.includes(q);
-    results = [...pages.filter(match).slice(0, q ? 6 : 8), ...tasks.filter(match).slice(0, q ? 8 : 4), ...tickets.filter(match).slice(0, q ? 6 : 5), ...chats.filter(match).slice(0, q ? 4 : 0)];
+    const words = q.split(/\s+/);
+    const match = item => words.every(word => item.hay.includes(word));
+    const exact = /^\d+$/.test(q) && tickets.find(t => t.id === Number(q));
+    results = q ? [
+      ...(exact ? [exact] : []), ...pages.filter(match).slice(0, 6),
+      ...tickets.filter(t => t !== exact && match(t)).slice(0, 6),
+      ...tasks.filter(match).slice(0, 8), ...chats.filter(match).slice(0, 4)
+    ] : [...quick, ...pages.slice(0, 8), ...tasks.slice(0, 4), ...(quick.length ? [] : tickets.slice(0, 5))];
     active = 0;
     paint();
   };
@@ -192,8 +205,8 @@ const tourKey = () => `linia-tour-done-${state.user?.id}`;
 function tourDone() { try { return localStorage.getItem(tourKey()) === '1'; } catch { return true; } }
 function markTourDone() { try { localStorage.setItem(tourKey(), '1'); } catch {} }
 function maybeStartTour() {
-  if (state.user?.role !== 'customer' || state.view === 'guide' || tourDone() || document.querySelector('#tour-invitation')) return;
-  document.querySelector('#main')?.insertAdjacentHTML('afterbegin', '<section class="notice" id="tour-invitation"><p>Впервые в кабинете? В гайде есть инструкции по заявкам, переписке и согласованию работ.</p><div class="row"><button class="button" id="tour-start">Открыть гайд</button><button class="button" id="tour-later">Позже</button></div></section>');
+  if (state.user?.role !== 'customer' || state.view === 'guide' || inboxViews.includes(state.view) || tourDone() || document.querySelector('#tour-invitation')) return;
+  document.querySelector('#main')?.insertAdjacentHTML('afterbegin', '<section class="notice" id="tour-invitation"><p>Впервые в кабинете?</p><div class="row"><button class="button" id="tour-start">Открыть гайд</button><button class="button" id="tour-later">Позже</button></div></section>');
   document.querySelector('#tour-start')?.addEventListener('click', () => { markTourDone();state.guideTopic='start';state.guideQuery='';setView('guide'); });
   document.querySelector('#tour-later')?.addEventListener('click', () => { markTourDone(); document.querySelector('#tour-invitation').remove(); });
 }
@@ -222,8 +235,8 @@ function customerTourSteps() {
     { target: '.estimate-panel', title: 'Согласуйте стоимость', text: 'Проверьте сумму и состав работ. Нажмите «Согласовать стоимость», запросите корректировку или отклоните предложение.', before: toDetail, skip: noTickets },
     { target: '.conversation', title: 'Переписка по заявке', text: 'Задавайте вопросы и уточняйте детали прямо в заявке. Чтобы ответить на конкретное сообщение, нажмите «Ответить» под ним. Отметка «Прочитано командой» показывает, что сообщение увидели.', before: toDetail, skip: noTickets },
     { target: '.detail-grid > div:last-child > .operations-panel', title: 'Сроки работы', text: 'Сроки ответа, оценки и сдачи. Если срок подходит, полоска становится жёлтой, если прошёл — красной.', before: toDetail, skip: noTickets },
-    { target: ['aside [data-nav="chats"]', '.tabbar [data-nav="chats"]'], title: 'Общий чат', text: 'Для вопросов без привязки к заявке. Если из разговора вырастет задача, команда оформит её как заявку.', before: toTickets },
-    { skip: () => !billingOn(), target: '.billing-kpi-grid', title: 'Часы и счета', text: 'Баланс депозита, ставка и часы в работе. Здесь же можно купить пакет часов и открыть счета и акты.', before: async () => { if (state.view !== 'billing') await openBilling(); } },
+    { target: ['aside [data-nav="chats"]', '.tabbar [data-nav="chats"]'], title: 'Центр коммуникаций', text: 'В «Общих» можно задать вопрос без привязки к заявке. Если из разговора вырастет задача, команда оформит её как заявку.', before: toTickets },
+    { skip: () => !billingOn(), target: '.billing-kpi-grid', title: 'Биллинг и счета', text: 'Здесь видны депозит, резерв и доступная сумма. Чтобы пополнить депозит, сформируйте счёт в рублях. Деньги зачислят после подтверждения оплаты.', before: async () => { if (state.view !== 'billing') await openBilling(); } },
     { target: ['aside [data-nav="messengers"]'], title: 'Telegram и MAX', text: 'Подключите бота в разделе «Мессенджеры», чтобы создавать заявки и отвечать прямо из мессенджера.' },
     { target: '#open-palette', title: 'Быстрый поиск', text: 'Нажмите Ctrl + K, чтобы найти заявку или раздел за секунду.' },
     { target: '#help-tour', title: 'Всё готово!', text: 'Нажмите «?», чтобы открыть гайд с инструкциями по всем основным функциям. В нём можно повторно запустить подсказки.', next: 'Завершить' },
@@ -235,7 +248,7 @@ function startTour() {
   document.body.classList.remove('nav-open');
   tour.steps = customerTourSteps().filter(step => !step.skip?.());
   tour.index = 0;
-  document.body.insertAdjacentHTML('beforeend', `<div class="tour-layer"><div class="tour-spot" aria-hidden="true"></div><div class="tour-pop" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-text" tabindex="-1"><button type="button" class="tour-close" aria-label="Закрыть обучение">×</button><div class="tour-hero" aria-hidden="true"><span class="brand-mark">Л</span></div><div class="tour-count" id="tour-count"></div><h2 id="tour-title"></h2><p id="tour-text"></p><div class="tour-foot"><div class="tour-dots" aria-hidden="true">${tour.steps.map(() => '<i></i>').join('')}</div><button type="button" class="button small tour-prev">Назад</button><button type="button" class="button small primary tour-next">Далее</button></div></div></div>`);
+  document.body.insertAdjacentHTML('beforeend', `<div class="tour-layer"><div class="tour-spot" aria-hidden="true"></div><div class="tour-pop" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-text" tabindex="-1"><button type="button" class="tour-close" aria-label="Закрыть обучение">×</button><div class="tour-hero" aria-hidden="true"><span class="brand-mark"></span></div><div class="tour-count" id="tour-count"></div><h2 id="tour-title"></h2><p id="tour-text"></p><div class="tour-foot"><div class="tour-dots" aria-hidden="true">${tour.steps.map(() => '<i></i>').join('')}</div><button type="button" class="button small tour-prev">Назад</button><button type="button" class="button small primary tour-next">Далее</button></div></div></div>`);
   tour.layer = document.querySelector('.tour-layer');
   tour.layer.querySelector('.tour-next').onclick = () => tour.index === tour.steps.length - 1 ? endTour(true) : showTourStep(tour.index + 1);
   tour.layer.querySelector('.tour-prev').onclick = () => showTourStep(tour.index - 1);
@@ -348,12 +361,58 @@ function bindDrafts(root = document) {
     el.addEventListener('input', () => { try { el.value.trim() ? localStorage.setItem(draftKey(el.dataset.draft), el.value) : localStorage.removeItem(draftKey(el.dataset.draft)); } catch {} });
   });
 }
-function bindTicketDraft(form){
-  const key=draftKey('ticket-form');
-  try{const data=JSON.parse(localStorage.getItem(key)||'null');if(data){Object.entries(data).forEach(([name,value])=>{const field=form.elements.namedItem(name);if(field&&field.type!=='file')field.value=value;});form.elements.service_type.dispatchEvent(new Event('change'));form.elements.customer_id?.dispatchEvent(new Event('change'));if(data.effort_hours)form.querySelector('.estimate-inline')?.setAttribute('open','');}}
-  catch{}
-  const save=()=>{const data={};for(const field of form.elements){if(field.name&&!['file','password'].includes(field.type))data[field.name]=field.value;}try{localStorage.setItem(key,JSON.stringify(data));}catch{}};
-  form.addEventListener('input',save);form.addEventListener('change',save);
+function bindTicketDraft(form) {
+  const key = draftKey('ticket-form');
+  const notice = document.createElement('div');
+  notice.className = 'ticket-draft-notice';
+  notice.hidden = true;
+  notice.innerHTML = '<span role="status"></span><button type="button" class="button small">Начать заново</button>';
+  form.querySelector('button.primary').before(notice);
+  const label = notice.querySelector('span');
+  let missingFiles = false;
+  function show(message) {
+    const hint = missingFiles ? ' Прикрепите файлы заново.' :
+      form.elements.files.files.length ? ' Файлы в черновике не сохраняются.' : '';
+    notice.hidden = false;
+    label.textContent = message + hint;
+  }
+  notice.querySelector('button').onclick = () => {
+    if (!confirm('Удалить черновик заявки и очистить форму?')) return;
+    clearDraft('ticket-form');
+    clearDraft('new-ticket');
+    renderNew();
+    document.querySelector('#ticket-form [name=title]')?.focus();
+  };
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) || 'null');
+    if (saved) {
+      for (const [name,value] of Object.entries(saved)) {
+        const field = form.elements.namedItem(name);
+        if (field && field.type !== 'file') field.value = value;
+      }
+      form.elements.service_type.dispatchEvent(new Event('change'));
+      form.elements.customer_id?.dispatchEvent(new Event('change'));
+      // Changing the client sets a default visibility. Keep an explicitly private draft private.
+      if (saved.visibility === 'private') form.elements.visibility.value = 'private';
+      if (saved.effort_hours) form.querySelector('.estimate-inline')?.setAttribute('open','');
+      missingFiles = Boolean(saved.hadFiles);
+      form.prepend(notice);
+      show('Черновик восстановлен.');
+    }
+  } catch {}
+  const save = event => {
+    if (event.target === form.elements.files && form.elements.files.files.length) missingFiles = false;
+    const data = {hadFiles: missingFiles || Boolean(form.elements.files.files.length)};
+    for (const field of form.elements) {
+      if (field.name && !['file','password'].includes(field.type)) data[field.name] = field.value;
+    }
+    try {
+      localStorage.setItem(key, JSON.stringify(data));
+      show('Черновик сохранён в этом браузере.');
+    } catch { show('Не удалось сохранить черновик в браузере.'); }
+  };
+  form.addEventListener('input', save);
+  form.addEventListener('change', save);
 }
 function clearDraft(name) { try { localStorage.removeItem(draftKey(name)); } catch {} }
 function bindProfileDraft(form) {
@@ -451,7 +510,7 @@ function bindDropzone(area, label, onFiles) {
 function bindFilePicker(form, textarea, input, list, dropArea = form) {
   if (!form) return;
   let selected = [];
-  const sync = () => { const dt = new DataTransfer(); selected.forEach(file => dt.items.add(file)); input.files = dt.files; };
+  const sync = () => { const dt = new DataTransfer(); selected.forEach(file => dt.items.add(file)); input.files = dt.files; if (form.id === 'ticket-form') input.dispatchEvent(new Event('input',{bubbles:true})); };
   const paint = () => {
     list.innerHTML = selected.map((file, i) => `<span class="file-chip">${icon('paperclip', 13)}<span>${esc(file.name)}</span><button type="button" data-remove-file="${i}" aria-label="Убрать ${esc(file.name)}">×</button></span>`).join('');
     list.querySelectorAll('.file-chip').forEach((chip, i) => {
@@ -532,6 +591,10 @@ async function mountPushCard() {
   note.replaceWith(stack);
   stack.append(note);
   stack.insertAdjacentHTML('beforeend', '<section class="panel content push-card" id="push-card" aria-live="polite"><div class="eyebrow">Уведомления на этом устройстве</div><h2>Push-уведомления</h2><div id="push-body">' + skeletonLines(2) + '</div></section>');
+  const channels=document.createElement('button');
+  channels.className='button';channels.textContent='Настроить уведомления по событиям';
+  channels.onclick=openMessengers;
+  stack.prepend(channels);
   mountEmailCard(stack);
   const body = stack.querySelector('#push-body');
   const paint = async () => {
@@ -565,7 +628,7 @@ function mountEmailCard(stack) {
       body.innerHTML = `<p>${customer ? 'Отправка писем пока не настроена командой. Уведомления приходят в кабинет, push и мессенджеры.' : 'Почта не настроена: задайте SMTP_HOST и EMAIL_FROM на сервере (см. .env.example).'}</p>`;
       return;
     }
-    body.innerHTML = `<form class="form" id="email-form"><p>Письма приходят на <strong>${esc(p.email)}</strong>, только если вы не увидели событие в кабинете в течение пары минут.${p.replies ? ' На письмо можно просто ответить — ответ попадёт в переписку.' : ''}</p><label class="check-row"><input type="checkbox" name="notify" ${p.notify ? 'checked' : ''}>Сообщения, оценки и другие события по заявкам</label>${customer ? `<label class="check-row"><input type="checkbox" name="digest" ${p.digest ? 'checked' : ''}>Ежемесячная сводка: что сделано, что в работе и что ждёт вас</label><label>Копия сводки руководителю<input class="field" name="digest_emails" type="text" inputmode="email" autocomplete="off" value="${esc(p.digest_emails.join(', '))}" placeholder="director@company.ru"><small>До трёх адресов через запятую. Удобно для тех, кто не заходит в кабинет.</small></label><a class="text-link" href="/api/digest/preview" target="_blank" rel="noopener">Посмотреть сводку за этот месяц ↗</a>` : ''}<div class="row"><button class="button primary small">Сохранить</button><button class="button small" type="button" id="email-test">${icon('mail', 14)}Тестовое письмо</button></div></form>`;
+    body.innerHTML = `<form class="form" id="email-form"><p>Письма приходят на <strong>${esc(p.email)}</strong>, только если вы не увидели событие в кабинете в течение пары минут.${p.replies ? ' На письмо можно просто ответить — ответ попадёт в переписку.' : ''}</p><label class="check-row"><input type="checkbox" name="notify" ${p.notify ? 'checked' : ''}>Получать письма по выбранным событиям</label>${customer ? `<label class="check-row"><input type="checkbox" name="digest" ${p.digest ? 'checked' : ''}>Ежемесячная сводка: что сделано, что в работе и что ждёт вас</label><label>Копия сводки руководителю<input class="field" name="digest_emails" type="text" inputmode="email" autocomplete="off" value="${esc(p.digest_emails.join(', '))}" placeholder="director@company.ru"><small>До трёх адресов через запятую. Удобно для тех, кто не заходит в кабинет.</small></label><a class="text-link" href="/api/digest/preview" target="_blank" rel="noopener">Посмотреть сводку за этот месяц ↗</a>` : ''}<div class="row"><button class="button primary small">Сохранить</button><button class="button small" type="button" id="email-test">${icon('mail', 14)}Тестовое письмо</button></div></form>`;
     const form = body.querySelector('#email-form');
     form.onsubmit = async e => {
       e.preventDefault();
@@ -662,7 +725,7 @@ function clientEta(t) {
   if (!next) return '';
   const when = new Date(next.due).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   const labels = { 'Ответ': 'Ответим до', 'Оценка': 'Оценку стоимости подготовим до', 'Сдача': 'Плановый срок сдачи —' };
-  const text = next.tone === 'late' ? `Немного задерживаемся ${next.label === 'Ответ' ? 'с ответом' : next.label === 'Оценка' ? 'с оценкой' : 'со сдачей'}: планировали до ${when}. Ответственный уже уведомлён.` : `${labels[next.label] || 'Срок —'} ${when}`;
+  const text = next.tone === 'late' ? `${next.label === 'Ответ' ? 'Срок ответа' : next.label === 'Оценка' ? 'Срок оценки' : 'Срок сдачи'} истёк ${when}. Уточнить новый срок можно в переписке.` : `${labels[next.label] || 'Срок —'} ${when}`;
   return `<div class="next-step client-eta ${next.tone === 'late' ? 'late' : ''}"><span>${icon('clock', 14)} Срок</span><strong>${esc(text)}</strong></div>`;
 }
 function slaCard(t) {
@@ -688,12 +751,14 @@ function paintConnection(){
 // Updating messages must not replace the form that owns the draft and files.
 const conversationLoads = new Map();
 async function refreshConversation(kind, id) {
+  if (state.view === 'ticket-chat' && state.inboxPane !== 'messages') return;
   const view = state.view;
   const navigation = navigationSnapshot();
   const key = `${kind}:${id}`;
   const load = (conversationLoads.get(key) || 0) + 1;
   conversationLoads.set(key, load);
   const fresh = await api(`/${kind === 'chat' ? 'chats' : 'tickets'}/${id}`);
+  if (state.view === 'ticket-chat' && state.inboxPane !== 'messages') return;
   const currentId = kind === 'chat' ? state.currentChat?.chat.id : state.current?.ticket.id;
   if (!isNavigationCurrent(navigation) || conversationLoads.get(key) !== load || currentId !== id) return;
   const previous = kind === 'chat' ? state.currentChat : state.current;
@@ -733,7 +798,14 @@ function initRealtime() {
     eventSource.addEventListener('update', async (e) => {
       try {
         const data = JSON.parse(e.data);
-        if(data.type==='team_updated'){if(!document.querySelector('#team-dialog'))await TeamUI.reload();return;}
+        if (inboxViews.includes(state.view) && data.type !== 'read') updateInboxSoon();
+        if (state.view === 'dashboard' && data.type !== 'read') scheduleDashboardRefresh();
+        if(data.type==='team_updated'){
+          if(!document.querySelector('#team-dialog')) await TeamUI.reload();
+          if (state.view === 'task-chat') await refreshTaskDiscussion();
+          if (inboxViews.includes(state.view)) paintInboxUnread();
+          return;
+        }
         if (data.type === 'read') {
           const current = data.target === 'ticket' ? (['detail', 'ticket-chat'].includes(state.view) && state.current?.ticket.id === data.record_id ? state.current : null) : (state.view === 'chat' && state.currentChat?.chat.id === data.record_id ? state.currentChat : null);
           if (current) { current.read_state = { customer_read_id: data.customer_read_id, team_read_id: data.team_read_id }; paintReadTicks(current.read_state); }
@@ -744,10 +816,12 @@ function initRealtime() {
           if (data.chat_id && state.view === 'chat' && state.currentChat?.chat.id === data.chat_id) await refreshConversation('chat', data.chat_id);
           return;
         }
-        playNotificationSound();
+        if (['ticket_message','chat_message'].includes(data.type) && inboxViews.includes(state.view)) updateInboxSoon();
         if (data.type === 'notification') {
-          if (!state.pushEnabled) showBrowserNotification('Линия · Новое уведомление', data.text);
-          toast(data.text, 'info');
+          if (data.kind==='notice_summary') loadNoticeSummary();
+          if (data.banner!==false) playNotificationSound();
+          if (data.push!==false && !state.pushEnabled) showBrowserNotification('EdVion Desk · Новое уведомление', data.text);
+          if (data.banner!==false) toast(data.text, 'info');
           await loadNotifications();
         } else if (data.type === 'ticket_message') {
           if (['detail', 'ticket-chat'].includes(state.view) && state.current && state.current.ticket.id === data.ticket_id) {
@@ -760,7 +834,7 @@ function initRealtime() {
           }
           await loadNotifications();
         } else if (data.type === 'internal_note') {
-          if (state.view === 'detail' && state.current && state.current.ticket.id === data.ticket_id) {
+          if ((state.view === 'detail' || state.view === 'ticket-chat' && state.inboxPane === 'notes') && state.current?.ticket.id === data.ticket_id) {
             await loadInternalNotes(data.ticket_id);
           }
         } else if (data.type === 'ticket_rated') {
@@ -791,10 +865,22 @@ async function api(path, options={}) {
 function notice() { return state.error ? `<div class="notice" role="alert">${esc(state.error)}</div>` : ''; }
 async function upload(path, file, extra={}) {
   const body=new FormData();body.append('file',file);Object.entries(extra).forEach(([key,value])=>body.append(key,value));
-  const response=await fetch('/api'+path,{method:'POST',body});
-  if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(typeof data.detail==='string'?data.detail:`Ошибка ${response.status}`);}
+  let response;
+  try { response = await fetch('/api'+path,{method:'POST',body}); }
+  catch { throw new Error('Нет связи с сервером. Попробуйте загрузить файл ещё раз'); }
+  if(!response.ok){
+    const data=await response.json().catch(()=>({}));
+    const msg = typeof data.detail==='string' ? data.detail : Array.isArray(data.detail) ? data.detail.map(x=>`${x.loc?.at(-1)||'Поле'}: ${x.msg}`).join('; ') : `Ошибка ${response.status}`;
+    throw new Error(msg);
+  }
   return response.json();
 }
+window.addEventListener('unhandledrejection', event => {
+  const reason = event.reason;
+  if (!reason || reason.name === 'AbortError') return;
+  event.preventDefault();
+  showError(reason instanceof Error ? reason : new Error(String(reason)));
+});
 function showError(error) {
   state.error = error.message || String(error);
   let host=document.querySelector('#billing-modal[open] .form')||document.querySelector('form[aria-busy="true"]')||document.querySelector('main')||document.querySelector('.auth-card')||app;
@@ -807,12 +893,12 @@ function showError(error) {
 }
 function syncRoute(){
   if(!state.user||state.user.must_change_credentials||state.restoringRoute)return;
-  const route=state.view==='guide'?`guide/${state.guideTopic||'start'}`:state.view==='ticket-chat'?`ticket-chat/${state.current?.ticket.id}`:state.view==='detail'?`ticket/${state.current?.ticket.id}`:state.view==='chat'?`chat/${state.currentChat?.chat.id}`:state.view==='task'?`task/${state.currentTaskId}`:state.view;
+  const route=state.view==='guide'?`guide/${state.guideTopic||'start'}`:state.view==='task-chat'?`task-chat/${state.inboxTask?.id}`:state.view==='ticket-chat'?`ticket-chat/${state.current?.ticket.id}`:state.view==='detail'?`ticket/${state.current?.ticket.id}`:state.view==='chat'?`chat/${state.currentChat?.chat.id}`:state.view==='task'?`task/${state.currentTaskId}`:state.view;
   if(route&&!route.includes('undefined')&&location.hash!==`#${route}`)history.pushState(null,'',`#${route}`);
 }
 document.addEventListener('submit', event => {
   const form = event.target;
-  const enhanced = form.matches('#profile-form, #customer-profile-form, #message-form, #chat-message-form, #billing-modal form');
+  const enhanced = form.matches('#ticket-form, #profile-form, #customer-profile-form, #message-form, #chat-message-form, #billing-modal form');
   if (enhanced && form.getAttribute('aria-busy') === 'true') { event.preventDefault(); event.stopImmediatePropagation(); return; }
   form.querySelectorAll('button:not(:disabled)').forEach(button => { button.dataset.submitBusy = 'true'; });
   if (!enhanced) return;
@@ -833,8 +919,10 @@ async function fetchNotifications() {
 }
 async function loadNotifications() {
   if (!state.user) return;
+  const account = state.user.id;
   const incoming = await fetchNotifications();
-  if (state.user.role !== 'customer') api('/decisions').then(list => { state.decisions = list; const badge = document.querySelector('[data-nav="decisions"] .nav-count'); if (badge) badge.textContent = list.length || ''; }).catch(() => {});
+  if (state.user?.id !== account) return;
+  if (state.user.role !== 'customer') api('/decisions').then(list => { if (state.user?.id !== account) return; state.decisions = list; const badge = document.querySelector('[data-nav="decisions"] .nav-count'); if (badge) badge.textContent = list.length || ''; }).catch(() => {});
   const changed = JSON.stringify(incoming) !== JSON.stringify(state.notifications);
   state.notifications = incoming;
   const unread = state.notifications.filter(n=>!n.read_at).length+(state.user.role!=='customer'?(state.teamWorkspace?.events||[]).filter(e=>e.entity==='tasks'&&!e.read_at).length:0);
@@ -843,33 +931,56 @@ async function loadNotifications() {
   if (count) count.textContent = unread ? String(unread) : '';
   count?.closest('button')?.setAttribute('aria-label', `Уведомления${unread ? `: ${unread} новых` : ''}`);
   if (count && unread > previous) { count.classList.remove('bump'); void count.offsetWidth; count.classList.add('bump'); }
+  if (changed && state.view === 'dashboard') scheduleDashboardRefresh();
   if (changed && state.view === 'notifications') renderNotifications();
-  if (changed && ['chats', 'chat', 'ticket-chat'].includes(state.view)) paintInboxUnread();
+  if (changed && inboxViews.includes(state.view)) { paintInboxUnread(); updateInboxSoon(); }
 }
 function resetAccountState() {
+  Object.assign(state, {
+    owner: 'all', filter: 'all', priorityFilter: 'all', search: '', selectedTickets: new Set(),
+    queueScope: 'all', queueSource: 'all', queueGroup: null, detailTab: 'messages',
+    ticketTrail: null, dashboardFinance: null, billingClients: [], billingTab: 'docs', billingFilter: 'all', billingSearch: '',
+    billingClientFilter: '', billingClientSubfilter: 'all', billingTxType: 'all'
+  });
   TasksUI.reset();state.currentTaskId=null;TeamUI.reset();state.teamWorkspace=null;
   for (const key of ['tickets','chats','queue','staff','customers','organizations','notifications','internalNotes','cannedResponses','kbCategories','kbArticles','gitLinks','webhooks','waiting','decisions','savedViews']) state[key]=[];
   for (const key of ['profile','current','currentChat','analytics','billing','bots','settings','kbReadingArticle','kbEditingArticle','replyTo','balance','timesheetWeek']) state[key]=null;
   state.pairings={};state.pendingOps={};state.loadFailures=[];state.readSent={};
-  state.inboxSection='general';state.chatSearch='';state.ticketChatSearch='';
+  state.bots=null;state.pairings=null;state.spaceHistory=false;state.spacesCollapsed=true;state.spaceKey=null;state.openArchive=null;state.inboxSection='all';state.chatSearch='';state.inboxTask=null;state.inboxPane='messages';state.onlyUnread=false;
   state.guideTopic='start';state.guideQuery='';state.guideFocus=false;
   state.notificationFilter='all';state.notificationExpanded=new Set();
 }
 async function refresh() {
+  const fromDashboard = state.view === 'dashboard';
+  const skipDashboard = fromDashboard && state.restoringRoute && location.hash && !/^#\/?dashboard$/.test(location.hash);
   const accountId=state.user?.id;
   if(state.user?.must_change_credentials)return renderCredentials();
   const staff=state.user.role!=='customer';
   const requests={tickets:()=>api('/tickets'),chats:()=>api('/chats'),organizations:()=>api('/organizations'),profile:()=>api(staff?'/profile/me':'/customer-profile/me'),notifications:fetchNotifications,settings:()=>api('/public/settings')};
   requests.savedViews=()=>api('/saved-views');
-  if(staff)Object.assign(requests,{staff:()=>api('/staff'),customers:()=>api('/customers'),queue:()=>api('/work-queue'),teamWorkspace:()=>api('/team'),decisions:()=>api('/decisions')});
+  if(staff)Object.assign(requests,{reminderPolicy:()=>api('/communication-reminders'),staff:()=>api('/staff'),customers:()=>api('/customers'),queue:()=>api('/work-queue'),teamWorkspace:()=>api('/team'),decisions:()=>api('/decisions')});
   else Object.assign(requests,{waiting:()=>api('/waiting-on-me'),balance:()=>api('/balance-status')});
   const keys=Object.keys(requests);const results=await Promise.allSettled(keys.map(key=>requests[key]()));
-  if(!state.user||state.user.id!==accountId)return;
+  if(!state.user||state.user.id!==accountId || (fromDashboard && state.view !== 'dashboard'))return;
   if(results.some(result=>result.status==='rejected'&&result.reason?.status===401)){state.user=null;resetAccountState();initRealtime();state.error='Сессия закончилась. Войдите снова.';renderAuth();return;}
   state.loadFailures=[];
   results.forEach((result,i)=>{const key=keys[i];if(result.status==='fulfilled')state[key]=result.value;else state.loadFailures.push(key);});
   state.profile ||= {name:state.user.name,email:state.user.email,job_title:'',bio:''};
   state.user.name=state.profile.name;
+  if (skipDashboard) return;
+  if (state.view === 'dashboard') {
+    state.dashboardFinance = null;
+    if (billingOn() && !state.loadFailures.includes('settings') && !state.loadFailures.includes('teamWorkspace')) {
+      try {
+        const finance = await api('/billing/attention');
+        if (state.user?.id !== accountId || state.view !== 'dashboard') return;
+        state.dashboardFinance = finance;
+      } catch {
+        if (state.user?.id !== accountId || state.view !== 'dashboard') return;
+        state.loadFailures.push('dashboardFinance');
+      }
+    }
+  }
   render();
 }
 
@@ -879,12 +990,12 @@ function renderAuth() {
   if (tokenKind || state.authMode === 'reset') { renderAccountAccess(tokenKind, params.get(tokenKind)); return; }
   const registration = state.authMode === 'register';
   const feature = (ic, title, text) => `<div class="auth-feature"><i>${icon(ic)}</i><div><strong>${title}</strong><span>${text}</span></div></div>`;
-  app.innerHTML = `<div class="auth"><section class="auth-brand"><div class="brand"><span class="brand-mark" aria-hidden="true">Л</span><span><span class="brand-name">Линия<span class="brand-dot">.</span></span><small>Кабинет заявок</small></span></div><div><h2>Заявки, переписка и стоимость — в одном кабинете</h2><div class="auth-features">${feature('ticket', 'Статус каждой задачи', 'От оценки до сдачи видно, на каком этапе работа и что будет дальше.')}${feature('clock', 'Стоимость согласуете вы', 'Работа начинается после согласования состава работ и стоимости.')}${feature('send', 'Уведомления в мессенджерах', 'Заявки и переписка доступны в Telegram и MAX.')}</div></div><a class="auth-foot" href="/landing">О сервисе →</a></section><main class="auth-main"><div class="auth-card"><div class="auth-mobile-brand"><span class="brand-mark" aria-hidden="true">Л</span>Линия</div><div class="top-text"><h1>${registration ? 'Создать кабинет' : 'Вход в кабинет'}</h1><p class="lead">${registration ? 'Уже есть кабинет?' : 'Нет кабинета?'} <button class="auth-switch" id="auth-switch" type="button">${registration ? 'Войти' : 'Зарегистрироваться'}</button></p></div>${notice()}<form class="form" id="auth-form">${registration ? '<label>Ваше имя<input class="field" name="name" required minlength="2" maxlength="100" autocomplete="name"></label>' : ''}<label>Email<input class="field" name="email" type="email" required autocomplete="email" placeholder="name@company.ru"></label><label>Пароль<input class="field" name="password" type="password" required minlength="8" autocomplete="${registration ? 'new-password' : 'current-password'}"></label><label class="row" style="display:flex;font-weight:600"><input type="checkbox" id="show-password" style="width:18px;height:18px;accent-color:var(--accent)">Показать пароль</label><button class="button primary">${registration ? 'Зарегистрироваться' : 'Войти'}</button></form></div></main></div>`;
+  app.innerHTML = `<div class="auth"><section class="auth-brand"><div class="brand"><span class="brand-mark" aria-hidden="true"></span><span><span class="brand-name">EdVion <span class="brand-suite">Desk</span></span><small>Кабинет заявок</small></span></div><div><h2>Заявки, переписка и стоимость — в одном кабинете</h2><div class="auth-features">${feature('ticket', 'Статус каждой задачи', 'От оценки до сдачи видно, на каком этапе работа и что будет дальше.')}${feature('clock', 'Стоимость согласуете вы', 'Работа начинается после согласования состава работ и стоимости.')}${feature('send', 'Уведомления в мессенджерах', 'Заявки и переписка доступны в Telegram и MAX.')}</div></div><a class="auth-foot" href="/landing">О сервисе →</a></section><main class="auth-main"><div class="auth-card"><div class="auth-mobile-brand"><span class="brand-mark" aria-hidden="true"></span>EdVion Desk</div><div class="top-text"><h1>${registration ? 'Создать кабинет' : 'Вход в кабинет'}</h1><p class="lead">${registration ? 'Уже есть кабинет?' : 'Нет кабинета?'} <button class="auth-switch" id="auth-switch" type="button">${registration ? 'Войти' : 'Зарегистрироваться'}</button></p></div>${notice()}<form class="form" id="auth-form">${registration ? '<label>Ваше имя<input class="field" name="name" required minlength="2" maxlength="100" autocomplete="name"></label>' : ''}<label>Email<input class="field" name="email" type="email" required autocomplete="email" placeholder="name@company.ru"></label><label>Пароль<input class="field" name="password" type="password" required minlength="8" autocomplete="${registration ? 'new-password' : 'current-password'}"></label><label class="row" style="display:flex;font-weight:600"><input type="checkbox" id="show-password" style="width:18px;height:18px;accent-color:var(--accent)">Показать пароль</label><button class="button primary">${registration ? 'Зарегистрироваться' : 'Войти'}</button></form></div></main></div>`;
   document.querySelector('#auth-switch').onclick = () => { state.authMode = registration ? 'login' : 'register'; state.error = ''; renderAuth(); };
   document.querySelector('#show-password').onchange = e => { document.querySelector('#auth-form [name="password"]').type = e.target.checked ? 'text' : 'password'; };
   document.querySelector('#auth-form').insertAdjacentHTML('beforeend', '<button type="button" class="auth-switch" id="forgot-password">Забыли пароль?</button>');
   document.querySelector('#forgot-password').onclick = () => { state.authMode='reset';state.error='';renderAuth(); };
-  document.querySelector('#auth-form').onsubmit = async e => { e.preventDefault(); const button = e.target.querySelector('button.primary'); button.disabled = true; const data = Object.fromEntries(new FormData(e.target)); try { resetAccountState(); state.user = await api(registration ? '/register' : '/login', { method: 'POST', body: JSON.stringify(data) }); state.view = state.user.role === 'customer' ? 'tickets' : 'tasks'; state.error = ''; if(state.user.must_change_credentials){renderCredentials();return;} initRealtime();syncPush();state.restoringRoute=true;await refresh(); await openHash(); maybeStartTour(); } catch (error) { showError(error); } };
+  document.querySelector('#auth-form').onsubmit = async e => { e.preventDefault(); const button = e.target.querySelector('button.primary'); button.disabled = true; const data = Object.fromEntries(new FormData(e.target)); try { resetAccountState(); state.user = await api(registration ? '/register' : '/login', { method: 'POST', body: JSON.stringify(data) }); state.view = 'dashboard'; state.error = ''; if(state.user.must_change_credentials){renderCredentials();return;} initRealtime();syncPush();state.restoringRoute=true;await refresh(); await openHash(); maybeStartTour(); } catch (error) { showError(error); } };
 }
 function renderAccountAccess(kind, token) {
   const title = kind === 'invite' ? 'Добро пожаловать в кабинет' : kind === 'reset' ? 'Новый пароль' : 'Восстановить доступ';
@@ -896,7 +1007,7 @@ function renderAccountAccess(kind, token) {
       if(kind){
         if(form.elements.password.value!==form.elements.repeat.value)throw new Error('Пароли должны совпадать');
         state.user=await api(`/account/activate/${kind}`,{method:'POST',body:JSON.stringify({token,password:form.elements.password.value})});
-        history.replaceState(null,'',location.pathname);state.view=state.user.role==='customer'?'tickets':'tasks';state.error='';initRealtime();syncPush();await refresh();maybeStartTour();
+        history.replaceState(null,'',location.pathname);state.view='dashboard';state.error='';initRealtime();syncPush();await refresh();maybeStartTour();
       }else{
         const result=await api('/account/reset-request',{method:'POST',body:JSON.stringify({email:form.elements.email.value})});
         document.querySelector('#access-message').textContent=result.message;
@@ -935,16 +1046,16 @@ function shell(title, action, body, opts = {}) {
   const admin = state.user.role === 'admin';
   const dispatcher = isDispatcher();
   const v = state.view;
-  document.body.classList.toggle('chat-thread-open', ['chat', 'ticket-chat'].includes(v));
-  if (!['chat', 'ticket-chat'].includes(v)) document.body.classList.remove('chat-keyboard-open');
+  document.body.classList.toggle('chat-thread-open', ['chat', 'ticket-chat', 'task-chat'].includes(v));
+  if (!['chat', 'ticket-chat', 'task-chat'].includes(v)) document.body.classList.remove('chat-keyboard-open');
   const unread = state.notifications.filter(n => !n.read_at).length+(staff?(state.teamWorkspace?.events||[]).filter(e=>e.entity==='tasks'&&!e.read_at).length:0);
-  const chatUnread = state.notifications.filter(n => ['chat', 'ticket'].includes(n.target) && !n.read_at).length;
+  const chatUnread = unread;
   const activeTasks=(state.teamWorkspace?.tasks||[]).filter(t=>t.status!=='done'&&t.status!=='cancelled'&&(t.owner_id===state.user.id||(t.participants||[]).includes(state.user.id)||(t.reviewer_id===state.user.id&&t.status==='review'))).length;
   const activeDeals = (state.teamWorkspace?.deals || []).filter(d => !['won', 'lost'].includes(d.stage)).length;
   const activeMeetings = (state.teamWorkspace?.meetings || []).filter(m => m.status === 'planned').length;
   const activeTickets = state.tickets.filter(t => !['done', 'closed'].includes(t.status)).length;
   const ticketsActive = ['tickets', 'detail', 'new'].includes(v);
-  const chatsActive = ['chats', 'chat', 'ticket-chat'].includes(v);
+  const chatsActive = inboxViews.includes(v);
   const item = (id, label, ic, active, count, tone = '') => `<button class="nav-item ${active ? 'active' : ''}" data-nav="${id}" ${active ? 'aria-current="page"' : ''}>${icon(ic)}<span>${label}</span>${count ? `<span class="nav-count ${tone}">${count}</span>` : ''}</button>`;
 
   const groups = staff ? [
@@ -953,10 +1064,11 @@ function shell(title, action, body, opts = {}) {
       item('tasks', 'Задачи и Проекты', 'check', ['tasks','task'].includes(v), activeTasks, 'accent'),
       item('deals', 'CRM и Сделки', 'briefcase', v === 'deals', activeDeals),
       item('meetings', 'Календарь и Встречи', 'calendar', v === 'meetings', activeMeetings),
-      item('chats', 'Чат и Сообщения', 'chat', chatsActive, chatUnread, 'accent'),
+      item('chats', 'Центр коммуникаций', 'chat', chatsActive, chatUnread, 'accent'),
     ]],
-    ['Поддержка и Клиенты', [
+    ['Service Desk', [
       item('tickets', 'Заявки клиентов', 'ticket', ticketsActive || v === 'queue', activeTickets),
+      billingOn() && item('billing', 'Биллинг и счета', 'wallet', v === 'billing'),
       item('organizations', 'Клиенты и Компании', 'building', v === 'organizations'),
       item('recurring', 'Регулярные заявки', 'calendar', v === 'recurring'),
       item('kb', 'База знаний', 'book', v === 'kb'),
@@ -965,36 +1077,43 @@ function shell(title, action, body, opts = {}) {
       item('timesheet', 'Журнал времени', 'clock', v === 'timesheet'),
       item('team', 'Сотрудники и Структура', 'users', v === 'team'),
       item('payroll', admin ? 'Выплаты исполнителям' : 'Мои начисления', 'wallet', v === 'payroll'),
-      billingOn() && item('billing', 'Биллинг и счета', 'wallet', v === 'billing'),
       dispatcher && item('analytics', 'Аналитика и SLA', 'chart', v === 'analytics'),
     ]],
     ['Настройки', [
       item('profile', 'Мой профиль', 'user', v === 'profile'),
-      item('messengers', 'Мессенджеры', 'send', v === 'messengers'),
+      item('messengers', 'Каналы уведомлений', 'send', v === 'messengers'),
       admin && item('admin', 'Администрирование', 'users', v === 'admin'),
       admin && item('webhooks', 'Вебхуки', 'link', v === 'webhooks'),
     ]],
   ].map(([label, items]) => { const list = items.filter(Boolean); return list.length ? `<div class="nav-group-label">${label}</div>${list.join('')}` : ''; }).join('')
   : [
-    ['Мой кабинет', [
+    ['Service Desk', [
       item('tickets', 'Мои заявки', 'ticket', ticketsActive, activeTickets),
       item('specialists', 'Служба поддержки', 'users', v === 'specialists'),
-      item('chats', 'Чат с поддержкой', 'chat', chatsActive, chatUnread, 'accent'),
+      item('chats', 'Центр коммуникаций', 'chat', chatsActive, chatUnread, 'accent'),
       item('recurring', 'Регулярные заявки', 'calendar', v === 'recurring'),
       state.organizations.length && item('organizations', 'Моя компания', 'building', v === 'organizations'),
       item('kb', 'База знаний', 'book', v === 'kb'),
       item('guide', 'Гайд по кабинету', 'help', v === 'guide'),
-      billingOn() && item('billing', 'Счета и Биллинг', 'wallet', v === 'billing'),
+    ]],
+    ['Мой кабинет', [
+      billingOn() && item('billing', 'Биллинг и счета', 'wallet', v === 'billing'),
       item('profile', 'Мой профиль', 'user', v === 'profile'),
-      item('messengers', 'Мессенджеры', 'send', v === 'messengers'),
+      item('messengers', 'Каналы уведомлений', 'send', v === 'messengers'),
     ]]
   ].map(([label, items]) => { const list = items.filter(Boolean); return list.length ? `<div class="nav-group-label">${label}</div>${list.join('')}` : ''; }).join('');
 
   const tab = (id, label, ic, active, count) => `<button class="${active ? 'active' : ''}" data-nav="${id}" ${active ? 'aria-current="page"' : ''}>${icon(ic, 22)}${label}${count ? `<span class="dot-count">${count}</span>` : ''}</button>`;
+  const access = state.teamWorkspace?.my_permissions || [];
+  const shortcut = !staff ? tab('tickets', 'Заявки', 'ticket', ticketsActive)
+    : !dispatcher && access.includes('sales') ? tab('deals', 'Сделки', 'briefcase', v === 'deals', activeDeals)
+    : dispatcher || access.includes('tasks') ? tab('tasks', 'Задачи', 'check', ['tasks','task'].includes(v))
+    : billingOn() ? tab('billing', 'Счета', 'wallet', v === 'billing')
+    : tab('notifications', 'События', 'bell', v === 'notifications', unread);
   const tabs = [
-    staff ? tab('tasks', 'Задачи', 'check', ['tasks','task'].includes(v)) : tab('tickets', 'Заявки', 'ticket', ticketsActive),
-    staff ? tab('deals', 'Сделки', 'briefcase', v === 'deals', activeDeals) : tab('notifications', 'События', 'bell', v === 'notifications', unread),
-    tab('chats', 'Чат', 'chat', chatsActive, chatUnread),
+    tab('dashboard', 'Главная', 'dashboard', v === 'dashboard'),
+    shortcut,
+    tab('chats', 'Связь', 'chat', chatsActive, chatUnread),
     staff ? tab('tickets', 'Заявки', 'ticket', ticketsActive) : (billingOn() ? tab('billing', 'Счета', 'wallet', v === 'billing') : tab('profile', 'Профиль', 'user', v === 'profile')),
     `<button data-nav-toggle aria-controls="sidebar" aria-expanded="false">${icon('more', 22)}Ещё</button>`,
   ].join('');
@@ -1002,7 +1121,7 @@ function shell(title, action, body, opts = {}) {
   const role = admin ? 'Администратор' : state.user.is_manager ? 'Менеджер' : 'Сотрудник';
   const subtitle = staff ? (state.profile?.job_title || role) : (state.organizations[0]?.name || state.profile?.company_name || 'Заказчик');
   const kicker = opts.kicker ?? (staff ? 'Рабочее место' : 'Личный кабинет');
-  const viewKey = `${v}:${['detail', 'ticket-chat'].includes(v) ? state.current?.ticket?.id : v === 'chat' ? state.currentChat?.chat?.id : v==='task'?state.currentTaskId:v==='guide'?state.guideTopic:''}`;
+  const viewKey = `${v}:${['detail', 'ticket-chat'].includes(v) ? state.current?.ticket?.id : v === 'task-chat' ? state.inboxTask?.id : v === 'chat' ? state.currentChat?.chat?.id : v==='task'?state.currentTaskId:v==='guide'?state.guideTopic:''}`;
   clearTimeout(loadingTimer);
   const preserved = viewKey === lastViewKey ? captureUi() : null;
   const entering = viewKey !== lastViewKey && !reduceMotion();
@@ -1045,10 +1164,10 @@ function shell(title, action, body, opts = {}) {
   <div class="shell">
     <aside id="sidebar" aria-label="Основное меню">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">Л</span>
-        <span><span class="brand-name">Линия<span class="brand-dot">.</span></span><small>${staff ? 'Рабочее пространство' : 'Кабинет заявок'}</small></span>
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span><span class="brand-name">EdVion <span class="brand-suite">Desk</span></span><small>${staff ? 'Рабочее пространство' : 'Кабинет заявок'}</small></span>
       </div>
-      <nav class="nav">${groups}</nav>
+      <nav class="nav">${item('dashboard','Рабочий стол','dashboard',v === 'dashboard')}${groups}</nav>
       <div class="aside-bottom aside-user">
         <button type="button" class="aside-profile ${v === 'profile' ? 'active' : ''}" data-nav="profile" aria-label="Открыть мой профиль" title="Мой профиль" ${v === 'profile' ? 'aria-current="page"' : ''}>
           ${avatar(state.profile, 'small')}
@@ -1097,6 +1216,7 @@ function shell(title, action, body, opts = {}) {
   document.querySelector('#retry-load')?.addEventListener('click', () => refresh());
 
   const navActions = {
+    dashboard: openDashboard,
     tasks: () => setView('tasks'),
     deals: () => setView('deals'),
     meetings: () => setView('meetings'),
@@ -1118,7 +1238,7 @@ function shell(title, action, body, opts = {}) {
     webhooks: () => openWebhooks(),
     messengers: () => openMessengers(),
     specialists: () => openSpecialists(),
-    chats: async () => { if (staff || state.inboxSection === 'tickets') return setView('chats'); try { const chat = await api('/chats', { method: 'POST' }); await refresh(); await openChat(chat.id); } catch (error) { showError(error); } },
+    chats: () => { state.spaceHistory=false; state.spacesCollapsed=true; state.inboxSection='all'; state.chatSearch=''; state.onlyUnread=false; setView('chats'); updateInboxSoon(); },
   };
 
   document.querySelectorAll('[data-nav]').forEach(button => button.onclick = () => {
@@ -1171,7 +1291,7 @@ function shell(title, action, body, opts = {}) {
   }
   const topNewTicket = document.querySelector('#top-new-ticket');
   if (topNewTicket) {
-    topNewTicket.onclick = () => setView('new');
+    topNewTicket.onclick = () => state.view === 'new' ? document.querySelector('#ticket-form [name=title]')?.focus() : setView('new');
   }
 
   const workdayBtnEl = document.querySelector('#workday-btn');
@@ -1204,8 +1324,24 @@ function shell(title, action, body, opts = {}) {
   document.querySelector('#theme-toggle').onclick = toggleTheme;
   syncThemeUi();paintConnection();
   if (entering) queueMicrotask(animateEntrance);
-  queueMicrotask(() => { bindDrafts(); if (preserved) restoreUi(preserved); fitConversationViewport(); });
-  document.querySelector('#logout').onclick = async () => { await disablePush(); await api('/logout', { method: 'POST' }); clearProfileDraft(); state.user = null; resetAccountState();initRealtime();state.current = null; state.bots = null; state.pairings = {}; state.pendingOps = {}; state.error = ''; renderAuth(); };
+  const returning = state.ticketTrail?.view === v ? state.ticketTrail : null;
+  if (!returning && !preserved && v === 'dashboard') window.scrollTo({top:0, behavior:'instant'});
+  if (v !== 'detail') state.ticketTrail = null;
+  queueMicrotask(() => {
+    bindDrafts();
+    if (preserved) restoreUi(preserved);
+    if (returning) restoreTicketSource(returning);
+    fitConversationViewport();
+  });
+  document.querySelector('#logout').onclick = async () => {
+    try { await disablePush(); } catch {}
+    try { await api('/logout', { method: 'POST' }); } catch (err) { toast(err.message || 'Выход выполнен локально', 'error'); }
+    if (state.es) { try { state.es.close(); } catch {} state.es = null; }
+    clearProfileDraft(); state.user = null; resetAccountState(); initRealtime();
+    state.current = null; state.bots = null; state.pairings = {}; state.pendingOps = {}; state.error = '';
+    if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+    renderAuth();
+  };
 }
 function fitConversationViewport() {
   const inbox = document.querySelector('.inbox.has-thread');
@@ -1249,7 +1385,7 @@ function portfolioOverview(all) {
     : `<div><span class="eyebrow">Согласовано</span><strong class="big">${approvedSum.toLocaleString('ru-RU')} ₽</strong><span class="muted">${approvedTickets.length ? `по ${approvedTickets.length} ${plural(approvedTickets.length, ['заявке', 'заявкам', 'заявкам'])}` : 'Пока нет согласованных оценок'}</span></div>`;
   const col3 = staff
     ? `<div><span class="eyebrow">Ждут решения заказчика</span><strong class="big">${pending.length} ${plural(pending.length, ['оценка', 'оценки', 'оценок'])}</strong><span class="muted">${pending.length ? `на ${hours(pendingMinutes)}` : 'Нет оценок на согласовании'}</span></div>`
-    : `<div><span class="eyebrow">Ждут вашего решения</span><strong class="big">${pending.length} ${plural(pending.length, ['оценка', 'оценки', 'оценок'])}</strong><span class="muted">${pending.length ? `на ${pendingSum.toLocaleString('ru-RU')} ₽` : 'Нет оценок на согласовании'}</span></div>`;
+    : `<div><span class="eyebrow">Оценки на согласовании</span><strong class="big">${pending.length} ${plural(pending.length, ['оценка', 'оценки', 'оценок'])}</strong><span class="muted">${pending.length ? `на ${pendingSum.toLocaleString('ru-RU')} ₽` : 'Нет оценок на согласовании'}</span></div>`;
   return `<section class="panel overview-card" aria-label="Сводка по заявкам"><div><div class="overview-head"><span class="eyebrow">По статусам</span><strong>${total} ${plural(total, ['заявка', 'заявки', 'заявок'])} · ${done} завершено</strong></div><div class="portfolio-track" role="group" aria-label="Фильтр по статусам заявок">${chart}</div><div class="portfolio-legends">${parts.map(p => `<span>${p.label} <strong>${p.count}</strong></span>`).join('')}</div></div>${col2}${col3}</section>`;
 }
 function queueItemSla(item) {
@@ -1274,14 +1410,14 @@ function waitingAge(iso) {
 function waitingPanel() {
   const items = state.waiting || [];
   if (!items.length) return state.tickets.some(t => t.status !== 'closed') ? `<section class="waiting-panel clear" aria-label="Ждём от вас">${icon('check', 18)}<div><strong>От вас сейчас ничего не нужно</strong><span>Команда работает. Если понадобится ваше решение, заявка появится здесь.</span></div></section>` : '';
-  const rows = items.map(w => {
+  const rows = items.map((w, index) => {
     const age = waitingAge(w.since);
-    return `<button type="button" class="waiting-row" data-waiting-ticket="${w.ticket_id}"><span class="waiting-ico ${w.kind}">${icon(waitingIcons[w.kind] || 'alert', 17)}</span><span class="waiting-text"><strong>${esc(w.action)}</strong><small>№${w.ticket_id} · ${esc(w.title)}</small><small class="waiting-detail">${esc(w.detail)}</small></span><span class="waiting-age ${age.days >= 2 ? 'late' : ''}">${age.text}</span><span class="waiting-go">${icon('arrow', 16)}</span></button>`;
+    return `<button type="button" class="waiting-row" data-waiting-ticket="${w.ticket_id}" data-waiting-index="${index}"><span class="waiting-ico ${w.kind}">${icon(waitingIcons[w.kind] || 'alert', 17)}</span><span class="waiting-text"><strong>${esc(w.action)}</strong><small>№${w.ticket_id} · ${esc(w.title)}</small><small class="waiting-detail">${esc(w.detail)}</small></span><span class="waiting-age ${age.days >= 2 ? 'late' : ''}">${age.text}</span><span class="waiting-go">${icon('arrow', 16)}</span></button>`;
   }).join('');
   const estimates = items.filter(w => w.kind === 'estimate');
   const total = estimates.reduce((sum, w) => sum + (w.amount_rub || (w.effort_minutes ? Math.round(w.effort_minutes / 60 * 3000) : 0)), 0);
   const bulk = estimates.length > 1 ? `<div class="waiting-bulk"><span><strong>${estimates.length} ${plural(estimates.length, ['оценка', 'оценки', 'оценок'])}</strong> на ${total.toLocaleString('ru-RU')} ₽ ждут одобрения</span><button type="button" class="button primary" id="approve-all">${icon('check', 16)}Одобрить все</button><button type="button" class="button primary" id="approve-all-confirm" hidden>Подтвердить: ${total.toLocaleString('ru-RU')} ₽</button><button type="button" class="button" id="approve-all-cancel" hidden>Отмена</button></div>` : '';
-  return `<section class="panel waiting-panel" aria-labelledby="waiting-title"><div class="waiting-head"><div><span class="eyebrow">Ваше действие</span><h2 id="waiting-title">Ждём от вас</h2></div><span class="waiting-count" aria-label="${items.length} ${plural(items.length, ['шаг', 'шага', 'шагов'])}">${items.length}</span></div><div class="waiting-list">${rows}</div>${bulk}<p class="waiting-hint">Пока эти шаги не сделаны, работа по заявкам стоит.</p></section>`;
+  return `<section class="panel waiting-panel" aria-labelledby="waiting-title"><div class="waiting-head"><div><span class="eyebrow">Ваше действие</span><h2 id="waiting-title">Ждём от вас</h2></div><span class="waiting-count" aria-label="${items.length} ${plural(items.length, ['шаг', 'шага', 'шагов'])}">${items.length}</span></div><div class="waiting-list">${rows}</div>${bulk}</section>`;
 }
 function bindWaitingBulk() {
   const start = document.querySelector('#approve-all');
@@ -1298,6 +1434,10 @@ function bindWaitingBulk() {
     catch (error) { showError(error); await refresh(); }
   };
 }
+let ticketFiltersOpen = false;
+function hasTicketFilters() {
+  return (state.priorityFilter || 'all') !== 'all' || state.owner === 'unassigned';
+}
 function renderTickets() {
   const staff = state.user.role !== 'customer';
   const dispatcher = isDispatcher();
@@ -1309,7 +1449,10 @@ function renderTickets() {
   const ownerSelect = staff ? `<label class="select-inline"><span>Ответственный</span><select id="owner-filter"><option value="all">Все</option><option value="mine">Мои</option>${dispatcher ? '<option value="unassigned">Без ответственного</option>' : ''}</select></label>` : '';
   const prioritySelect = `<label class="select-inline"><span>Приоритет</span><select id="priority-filter"><option value="all">Все</option><option value="urgent">Критический</option><option value="high">Высокий</option><option value="normal">Обычный</option><option value="low">Низкий</option></select></label>`;
   state.selectedTickets = state.selectedTickets || new Set();
+  const pinnedIds = new Set(ticketIds('pinned'));
   const ticketRow = t => {
+    const customer = staff ? [t.customer_name, t.customer_company].filter((value, i, all) =>
+      value && !(i && all[0]?.includes(value))) : [];
     const sla = nearestSla(t);
     const deadline = t.status === 'done' ? `<span class="sla soon">${icon('clock', 13)}${staff ? 'Ждёт приёмки' : t.can_decide ? 'Ждёт вашей приёмки' : 'Ждёт приёмки владельцем'}</span>` : t.status === 'closed' ? `<span class="sla met">${icon('check', 13)}Завершена</span>` : sla ? slaTag(sla) : `<span class="tdate">${esc(t.next_step || '—')}</span>`;
     const prioBadge = t.priority && t.priority !== 'normal' ? `<span class="badge priority-${esc(t.priority)}">${esc(priorityNames[t.priority] || t.priority)}</span>` : '<span class="muted" style="font-size:11px">Обычный</span>';
@@ -1319,13 +1462,13 @@ function renderTickets() {
     const canClaim = isDispatcher() && t.assignee_id !== state.user.id && !['done', 'closed'].includes(t.status);
     const claimBtn = canClaim ? `<button type="button" class="button small btn-claim-ticket" data-claim-ticket="${t.id}" title="Взять заявку себе">${icon('user', 12)} Взять себе</button>` : '';
     const selectBox = staff ? `<span class="t-select-cell" onclick="event.stopPropagation()"><input type="checkbox" class="ticket-select-cb" data-ticket-select="${t.id}" ${state.selectedTickets.has(t.id) ? 'checked' : ''} aria-label="Выбрать заявку №${t.id}"></span>` : '';
-    return `<div class="trow" role="button" tabindex="0" data-ticket="${t.id}">${selectBox}<span class="tnum">${t.id}</span><span class="ttitle"><strong>${esc(t.title)}</strong><small>${esc([t.customer_name, staff ? t.customer_company : '', serviceLabel(t.service_type)].filter(Boolean).join(' · '))}</small></span><span class="badge ${esc(t.status)}">${statusNames[t.status]}</span><span>${deadline}</span><span class="tnum-strong">${estimateCol}</span><span class="twho">${avatarOf(t.assignee_id, t.assignee_name)}<span>${esc(t.assignee_name || 'Не назначен')}</span></span><span>${prioBadge}</span><span class="tdate">${date(t.updated_at)}</span>${staff ? `<span class="t-actions-cell" onclick="event.stopPropagation()">${claimBtn}</span>` : ''}</div>`;
+    return `<div class="trow" role="button" tabindex="0" data-ticket="${t.id}">${selectBox}<span class="tnum">${t.id}</span><span class="ttitle"><strong>${pinnedIds.has(t.id) ? `<span class="ticket-star" aria-label="Закреплено">${icon('star',14)}</span>` : ''}${esc(t.title)}</strong><small>${esc([...customer, serviceLabel(t.service_type)].filter(Boolean).join(' · '))}</small></span><span class="badge ${esc(t.status)}">${statusNames[t.status]}</span><span class="ticket-deadline">${deadline}</span><span class="tnum-strong">${estimateCol}</span><span class="twho">${avatarOf(t.assignee_id, t.assignee_name)}<span>${esc(t.assignee_name || 'Не назначен')}</span></span><span class="ticket-priority">${prioBadge}</span><span class="tdate">${date(t.updated_at)}</span>${staff ? `<span class="t-actions-cell" onclick="event.stopPropagation()">${claimBtn}</span>` : ''}</div>`;
   };
-  const head = `<div class="table-head">${staff ? `<span class="t-select-cell"><input type="checkbox" id="tickets-select-all" aria-label="Выбрать все" ${visible.length && visible.every(t => state.selectedTickets.has(t.id)) ? 'checked' : ''}></span>` : ''}<span>№</span><span>Заявка</span><span>Статус</span><span>Ближайший срок</span><span>${staff ? 'Оценка' : 'Стоимость'}</span><span>Ответственный</span><span>Приоритет</span><span>Обновлена</span>${staff ? '<span class="t-actions-cell" style="text-align:right">Действия</span>' : ''}</div>`;
+  const head = `<div class="table-head">${staff ? `<label class="t-select-cell"><input type="checkbox" id="tickets-select-all" aria-label="Выбрать все показанные заявки" ${visible.length && visible.every(t => state.selectedTickets.has(t.id)) ? 'checked' : ''}></label>` : ''}<span>№</span><span>Заявка</span><span>Статус</span><span>Ближайший срок</span><span>${staff ? 'Оценка' : 'Стоимость'}</span><span>Ответственный</span><span>Приоритет</span><span>Обновлена</span>${staff ? '<span class="t-actions-cell" style="text-align:right">Действия</span>' : ''}</div>`;
   const ticketTabs = staff ? `<div class="task-scope-tabs bitrix-role-tabs ticket-nav-tabs" role="group" aria-label="Разделы заявок">
-    <button class="${state.owner !== 'mine' ? 'active' : ''}" id="tab-t-all">${icon('ticket', 14)}Все заявки <span>${owned.length}</span></button>
+    <button class="${state.owner !== 'mine' ? 'active' : ''}" id="tab-t-all">${icon('ticket', 14)}Все заявки <span>${state.tickets.length}</span></button>
     <button class="" id="tab-t-queue">${icon('queue', 14)}Очередь обработки (SLA) <span class="accent">${state.queue.length}</span></button>
-    <button class="${state.owner === 'mine' ? 'active' : ''}" id="tab-t-mine">${icon('check', 14)}Мои заявки <span>${state.tickets.filter(t => t.assignee_id === state.user.id && !['done', 'closed'].includes(t.status)).length}</span></button>
+    <button class="${state.owner === 'mine' ? 'active' : ''}" id="tab-t-mine">${icon('check', 14)}Мои заявки <span>${state.tickets.filter(t => t.assignee_id === state.user.id).length}</span></button>
   </div>` : '';
     const bulkBarHtml = staff && state.selectedTickets.size > 0 ? `
     <div class="bulk-action-bar" id="bulk-action-bar">
@@ -1350,18 +1493,32 @@ function renderTickets() {
       </div>
     </div>
   ` : '';
-  shell(staff ? 'Заявки клиентов' : 'Мои заявки', staff ? `<button class="button primary bitrix-btn-top" id="tickets-new-btn">${icon('plus', 15)}<span>Новая заявка</span></button>` : '', `${ticketTabs}${staff ? savedViewsBar() : balanceBanner() + waitingPanel()}<details class="ticket-overview" ${matchMedia('(max-width: 600px)').matches ? '' : 'open'}><summary>Сводка по заявкам · ${owned.length}</summary>${portfolioOverview(owned)}</details><section class="panel ${staff ? 'staff-ticket-list' : 'customer-ticket-list'}"><div class="toolbar"><div class="chips" role="group" aria-label="Фильтр по статусу">${chips}</div><div class="ticket-tools"><input class="field ticket-search" id="ticket-search" type="search" maxlength="100" aria-label="Поиск по заявкам" placeholder="Номер, тема, клиент" value="${esc(state.search)}">${prioritySelect}${ownerSelect}</div></div><div class="ticket-table-container">${head}<div id="ticket-list"></div></div><div class="toolbar" style="border-top:1px solid var(--line-light);border-bottom:0;min-height:52px"><span class="muted" id="ticket-count"></span><span class="kbd-hint"><kbd>J</kbd><kbd>K</kbd> по строкам · <kbd>Enter</kbd> открыть</span></div></section>${bulkBarHtml}`, { kicker: staff ? (dispatcher ? 'Все клиенты' : 'Назначенные мне и команде') : 'Личный кабинет' });
+  shell(staff ? 'Заявки клиентов' : 'Мои заявки', staff ? `<button class="button primary bitrix-btn-top" id="tickets-new-btn">${icon('plus', 15)}<span>Новая заявка</span></button>` : '', `${ticketTabs}${staff ? savedViewsBar() : balanceBanner() + waitingPanel()}<details class="ticket-overview" ${matchMedia('(max-width: 600px)').matches ? '' : 'open'}><summary>Сводка по заявкам · ${owned.length}</summary>${portfolioOverview(owned)}</details><section class="panel ${staff ? 'staff-ticket-list' : 'customer-ticket-list'}"><div class="toolbar"><div class="chips" role="group" aria-label="Фильтр по статусу">${chips}</div><div class="ticket-tools"><input class="field ticket-search" id="ticket-search" type="search" maxlength="100" aria-label="Поиск по заявкам" placeholder="${staff ? 'Номер, тема, клиент' : 'Номер или тема заявки'}" value="${esc(state.search)}">${prioritySelect}${ownerSelect}<button class="button small" type="button" id="reset-ticket-filters" hidden>Сбросить фильтры</button></div></div><div class="ticket-table-container">${head}<div id="ticket-list"></div></div><div class="toolbar" style="border-top:1px solid var(--line-light);border-bottom:0;min-height:52px"><span class="muted" id="ticket-count" role="status"></span><span class="kbd-hint"><kbd>J</kbd><kbd>K</kbd> по строкам · <kbd>Enter</kbd> открыть</span></div></section>${bulkBarHtml}`, { kicker: staff ? (dispatcher ? 'Все клиенты' : 'Назначенные мне и команде') : 'Личный кабинет' });
   let matchingTickets = visible;
   const updateList = () => {
     const query = state.search.trim().toLocaleLowerCase('ru-RU');
+    const ticketNumber = query.match(/^[№#]\s*(\d+)$/);
     const prio = state.priorityFilter || 'all';
     const prioFiltered = visible.filter(t => prio === 'all' || (t.priority || 'normal') === prio);
-    const matches = query ? prioFiltered.filter(t => [t.id, t.title, t.description, t.customer_name, t.customer_company, t.assignee_name, statusNames[t.status], priorityNames[t.priority || 'normal']].some(value => String(value || '').toLocaleLowerCase('ru-RU').includes(query))) : prioFiltered;
+    const matches = ticketNumber ? prioFiltered.filter(t => t.id === Number(ticketNumber[1]))
+      : query ? prioFiltered.filter(t => [t.id, t.title, t.description, t.customer_name, t.customer_company, t.assignee_name, statusNames[t.status], priorityNames[t.priority || 'normal']].some(value => String(value || '').toLocaleLowerCase('ru-RU').includes(query))) : prioFiltered;
     matchingTickets = matches;
+    const filtered = Boolean(query) || prio !== 'all' || state.owner !== 'all' || state.filter !== 'all';
+    document.querySelector('#reset-ticket-filters').hidden = !filtered;
+    const visibleIds = new Set(matches.map(t => t.id));
+    for (const id of state.selectedTickets) {
+      if (!visibleIds.has(id)) state.selectedTickets.delete(id);
+    }
+    const bulkBar = document.querySelector('#bulk-action-bar');
+    if (bulkBar) {
+      bulkBar.hidden = !state.selectedTickets.size;
+      bulkBar.querySelector('.bulk-info strong').textContent = state.selectedTickets.size;
+    }
     const selectAll = document.querySelector('#tickets-select-all');
     if (selectAll) { selectAll.checked = matches.length > 0 && matches.every(t=>state.selectedTickets.has(t.id)); selectAll.indeterminate = !selectAll.checked && matches.some(t=>state.selectedTickets.has(t.id)); }
     document.querySelector('#ticket-count').textContent = `Показано ${matches.length} из ${owned.length}`;
-    document.querySelector('#ticket-list').innerHTML = matches.map(ticketRow).join('') || (query ? '<div class="empty"><strong>Ничего не найдено</strong>Попробуйте другой запрос или фильтр.</div>' : '<div class="empty"><strong>Заявок пока нет</strong>Создайте новую заявку или выберите другой фильтр.</div>');
+    document.querySelector('#ticket-list').innerHTML = matches.map(ticketRow).join('') || (filtered ? '<div class="empty"><strong>Нет заявок по этим условиям</strong>Измените запрос или сбросьте фильтры.</div>' : '<div class="empty"><strong>Заявок пока нет</strong><button type="button" class="button primary" id="empty-new-ticket">Создать заявку</button></div>');
+    document.querySelector('#empty-new-ticket')?.addEventListener('click', () => setView('new'));
     document.querySelectorAll('#ticket-list [data-ticket]').forEach(el => {
       el.onclick = e => {
         if (e.target.closest('button, input, select, label, .t-actions-cell, .t-select-cell')) return;
@@ -1391,6 +1548,11 @@ function renderTickets() {
       };
     });
   };
+  document.querySelector('#reset-ticket-filters').onclick = () => {
+    Object.assign(state, { search: '', priorityFilter: 'all', owner: 'all', filter: 'all' });
+    renderTickets();
+    document.querySelector('#ticket-search').focus();
+  };
   const ownerFilter = document.querySelector('#owner-filter');
   if (ownerFilter) { ownerFilter.value = state.owner; ownerFilter.onchange = e => { state.owner = e.target.value; renderTickets(); }; }
   const prioFilterEl = document.querySelector('#priority-filter');
@@ -1398,12 +1560,12 @@ function renderTickets() {
   document.querySelector('#ticket-search').oninput = e => { state.search = e.target.value; updateList(); };
   updateList();
   bindSavedViews();
-  document.querySelector('#balance-top-up')?.addEventListener('click', () => openBilling());
+  document.querySelector('#balance-top-up')?.addEventListener('click', () => openBilling({ topUp: true }));
   document.querySelector('#tickets-new-btn')?.addEventListener('click', () => setView('new'));
   document.querySelector('#tab-t-all')?.addEventListener('click', () => { state.owner = 'all'; renderTickets(); });
   document.querySelector('#tab-t-queue')?.addEventListener('click', () => setView('queue'));
   document.querySelector('#tab-t-mine')?.addEventListener('click', () => { state.owner = 'mine'; renderTickets(); });
-  document.querySelectorAll('[data-waiting-ticket]').forEach(el => el.onclick = () => openTicket(Number(el.dataset.waitingTicket)));
+  document.querySelectorAll('[data-waiting-ticket]').forEach(el => el.onclick = () => openTicket(Number(el.dataset.waitingTicket), state.waiting[Number(el.dataset.waitingIndex)]));
   bindWaitingBulk();
   document.querySelectorAll('[data-status-filter],[data-overview-filter]').forEach(button => button.onclick = () => { const key = button.dataset.statusFilter || button.dataset.overviewFilter; state.filter = state.filter === key && button.dataset.overviewFilter ? 'all' : key; renderTickets(); });
   document.querySelectorAll('[data-ticket-select]').forEach(cb => {
@@ -1521,7 +1683,9 @@ function bindSavedViews() {
 function balanceBanner() {
   const b = state.balance;
   if (!b?.visible || !b.low || !billingOn()) return '';
-  return `<section class="notice balance-low" role="status">${icon('wallet', 18)}<div><strong>${b.available_rub < 0 ? `Депозита не хватает на согласованные работы: нужно ещё ${(-b.available_rub).toLocaleString('ru-RU')} ₽` : `Депозит заканчивается: свободно ${b.available_rub.toLocaleString('ru-RU')} ₽`}</strong><span>На депозите ${b.deposit_rub.toLocaleString('ru-RU')} ₽, из них ${b.held_rub.toLocaleString('ru-RU')} ₽ зарезервировано под согласованные работы. Пополните, чтобы новые работы начинались без остановки.</span></div><button type="button" class="button primary" id="balance-top-up">Пополнить</button></section>`;
+  const money = n => `${n.toLocaleString('ru-RU')} ₽`;
+  const label = b.available_rub < 0 ? `Не хватает ${money(-b.available_rub)}` : `Осталось ${money(b.available_rub)}`;
+  return `<section class="notice balance-low" role="status">${icon('wallet', 18)}<div><strong>${label}</strong><span>Депозит ${money(b.deposit_rub)} · резерв ${money(b.held_rub)}</span></div><button type="button" class="button primary" id="balance-top-up">Пополнить</button></section>`;
 }
 function renderQueue() {
   const dispatcher = isDispatcher();
@@ -1561,7 +1725,7 @@ function renderQueue() {
   document.querySelectorAll('[data-scope]').forEach(el => el.onclick = () => { state.queueScope = el.dataset.scope; renderQueue(); });
 }
 function notificationGroups(notifications, taskEvents, tickets, chats) {
-  const labels = {assignment:'Назначение',mention:'Вас упомянули',review:'Результат на проверке',change:'Изменения в задаче',new_ticket:'Создана заявка',new_chat:'Создан чат',message:'Новое сообщение',estimate:'Оценка трудозатрат',estimate_decision:'Решение по оценке',extra_hours:'Дополнительные часы',extra_hours_decision:'Решение по часам',status:'Изменение статуса',acceptance:'Приёмка работы',decline:'Отказ от работы',attachment:'Добавлен файл',meeting_summary:'Итоги встречи',budget:'Лимит сопровождения',owner_help:'Нужна помощь с согласованием',reminder:'Напоминание',customer_silent:'Ожидание ответа',rating:'Оценка качества'};
+  const labels = {assignment:'Назначение',mention:'Вас упомянули',review:'Результат на проверке',change:'Изменения в задаче',new_ticket:'Создана заявка',new_chat:'Создан чат',message:'Новое сообщение',estimate:'Оценка трудозатрат',estimate_decision:'Решение по оценке',extra_hours:'Дополнительные часы',extra_hours_decision:'Решение по часам',status:'Изменение статуса',acceptance:'Приёмка работы',decline:'Отказ от работы',attachment:'Добавлен файл',meeting_summary:'Итоги встречи',budget:'Лимит сопровождения',owner_help:'Нужна помощь с согласованием',reminder:'Напоминание',staff_silent:'Требуется помощь диспетчера',customer_silent:'Ожидание ответа',rating:'Оценка качества'};
   const events = [...notifications, ...taskEvents.filter(e=>e.entity==='tasks').map(e=>({...e,target:'task',kind:e.event_kind,text:labels[e.event_kind]||'Обновление задачи'}))];
   const groups = new Map();
   events.forEach(event => {
@@ -1581,6 +1745,12 @@ function notificationGroups(notifications, taskEvents, tickets, chats) {
     group.latest = group.events[0].created_at;
     return group;
   }).sort((a,b)=>b.latest.localeCompare(a.latest)||a.key.localeCompare(b.key));
+}
+async function openNotificationGroup(group) {
+  if(group.target==='task'){await TasksUI.open(Number(group.id));return;}
+  await Promise.all(group.events.filter(e=>!e.read_at).map(e=>api(`/${group.target==='chat'?'chat-notifications':'notifications'}/${e.id}/read`,{method:'POST'})));
+  await refresh();
+  if(group.target==='chat')await openChat(Number(group.id));else await openTicket(Number(group.id));
 }
 function renderNotifications() {
   const staff = state.user.role !== 'customer';
@@ -1608,10 +1778,7 @@ function renderNotifications() {
     const group=groups.find(g=>g.key===button.dataset.noticeOpen);
     button.disabled=true;
     try {
-      if(group.target==='task'){await TasksUI.open(Number(group.id));return;}
-      await Promise.all(group.events.filter(e=>!e.read_at).map(e=>api(`/${group.target==='chat'?'chat-notifications':'notifications'}/${e.id}/read`,{method:'POST'})));
-      await refresh();
-      if(group.target==='chat')await openChat(Number(group.id));else await openTicket(Number(group.id));
+      await openNotificationGroup(group);
     } catch(error){showError(error);button.disabled=false;}
   });
   document.querySelector('#enable-push')?.addEventListener('click',async e=>{e.target.disabled=true;try{await enablePush();toast('Уведомления включены');renderNotifications();}catch(error){toast(error.message,'error');e.target.disabled=false;}});
@@ -1637,7 +1804,7 @@ function renderNew() {
   const estimateField=staff?`<details class="estimate-inline"><summary>Сразу приложить оценку</summary><p class="muted">Заказчику останется только согласовать часы — или отказаться, если заявка не нужна.${dispatcher?' Для оценки нужен ответственный.':''}</p><label>Плановые трудозатраты, часов<input class="field" name="effort_hours" type="number" min="0.25" max="1666" step="0.25"></label><label>Потрачено на оценку, минут<input class="field" name="assessment_minutes" type="number" min="1" max="100000" step="1"></label><label>Пояснение к оценке<textarea name="estimate_note" maxlength="3000" placeholder="Что входит в работу"></textarea></label></details>`:'';
   const help=staff?['Выберите заказчика, которому нужна помощь.','Опишите задачу его словами — он увидит текст в своём кабинете.','Приложите оценку — заказчик согласует её в один клик или откажется от заявки.']:['Коротко назовите задачу, чтобы её было легко найти.','Напишите, какой результат нужен и какие детали важны.','Команда оценит трудозатраты в часах; решение останется за вами.'];
   shell('Новая заявка','',`<button class="back" id="back">← К заявкам</button><div class="form-layout"><div class="panel content"><h2>${staff?'Создать заявку для заказчика':'Опишите задачу'}</h2>${staff&&!state.customers.length?'<div class="notice">Нет доступных заказчиков. Менеджер или администратор может создать заявку для любого зарегистрированного заказчика.</div>':''}<form class="form" id="ticket-form">${staff?`<div class="template-bar"><label>Шаблон<select class="field" id="template-select"><option value="">Без шаблона</option></select></label><div class="row"><button type="button" class="button" id="template-save">Сохранить как шаблон</button><button type="button" class="button" id="template-delete" hidden>Удалить шаблон</button></div></div>`:''}${customerField}<label>Тема<input class="field" name="title" required minlength="3" maxlength="140" placeholder="Коротко о задаче"></label><div id="kb-suggest-box" class="kb-suggest-box" style="display:none"></div><label>Описание<textarea name="description" data-draft="new-ticket" required minlength="5" maxlength="10000" placeholder="Что нужно сделать? Укажите важные детали."></textarea></label>${assigneeField}${estimateField}<button class="button primary" ${staff&&!state.customers.length?'disabled':''}>Создать заявку</button></form></div><div class="form-help"><span>ПОДСКАЗКА</span><h2>Чтобы быстрее начать</h2>${help.map((item,index)=>`<div class="help-step"><b>${String(index+1).padStart(2,'0')}</b><p>${item}</p></div>`).join('')}</div></div>`);
-  document.querySelector('#ticket-form [name="title"]').parentElement.insertAdjacentHTML('beforebegin',`<label>Тип задачи<select class="field" name="service_type">${Object.entries(serviceNames).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label><label id="service-topic-field" hidden>Другая тема<input class="field" name="service_topic" maxlength="80" placeholder="Укажите свою тему" disabled></label><label>Приоритет<select class="field" name="priority"><option value="low">Низкий (плановые задачи, консультации)</option><option value="normal" selected>Обычный (стандартный рабочий режим)</option><option value="high">Высокий (важный сбой, блок процессов)</option><option value="urgent">Критический (авария, полная остановка)</option></select></label>`);
+  document.querySelector('#ticket-form [name="title"]').parentElement.insertAdjacentHTML('beforebegin',`<label>Тип задачи<select class="field" name="service_type">${Object.entries(serviceNames).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label><label id="service-topic-field" hidden>Другая тема<input class="field" name="service_topic" maxlength="80" placeholder="Укажите свою тему" disabled></label><label>Приоритет<select class="field" name="priority"><option value="low">Низкий · плановая задача</option><option value="normal" selected>Обычный</option><option value="high">Высокий · серьёзный сбой</option><option value="urgent">Критический · работа остановлена</option></select></label>`);
   if(dispatcher){
     const details=document.createElement('details');details.className='estimate-inline';details.innerHTML='<summary>Добавить или подключить клиента</summary><div class="new-customer-invitation"></div>';
     document.querySelector('#ticket-form').before(details);
@@ -1694,7 +1861,8 @@ function renderNew() {
           suggestBox.style.display = 'block';
           suggestBox.querySelectorAll('[data-suggest-id]').forEach(btn => {
             btn.onclick = async () => {
-              await readKbArticle(Number(btn.dataset.suggestId));
+              try { await readKbArticle(Number(btn.dataset.suggestId)); }
+              catch (err) { showError(err); }
             };
           });
         }
@@ -1703,7 +1871,7 @@ function renderNew() {
       }
     }, 250);
   });
-  document.querySelector('#ticket-form > button.primary').insertAdjacentHTML('beforebegin',`<label id="visibility-field" ${!staff&&!state.organizations.length?'hidden':''}>Кому видна заявка<select class="field" name="visibility"><option value="organization">Всей компании</option><option value="private">Только автору</option></select></label><label>Файлы к заявке<input class="field" name="files" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.doc,.docx,.xls,.xlsx,.csv,.zip"><small>До 10 МБ на файл. Скриншот можно вставить в описание через Ctrl + V.</small></label><div class="composer-files" id="ticket-draft-files" aria-live="polite"></div>`);
+  document.querySelector('#ticket-form > button.primary').insertAdjacentHTML('beforebegin',`<label id="visibility-field" ${!staff&&!state.organizations.length?'hidden':''}>Кому видна заявка<select class="field" name="visibility"><option value="organization">Всей компании</option><option value="private">Только автору</option></select></label><label>Файлы к заявке<input class="field" name="files" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.doc,.docx,.xls,.xlsx,.csv,.zip"><small>До 10 МБ на файл.<span class="paste-tip"> Скриншот можно вставить в описание через Ctrl + V.</span></small></label><div class="composer-files" id="ticket-draft-files" aria-live="polite"></div>`);
   if(!staff&&state.organizations[0]?.members.some(m=>m.user_id===state.user.id&&m.role==='viewer')){document.querySelector('#visibility-field').hidden=true;document.querySelector('#visibility-field select').value='private';}
   if(staff)document.querySelector('#ticket-form [name="customer_id"]').onchange=e=>{const member=state.organizations.some(o=>o.members.some(m=>m.user_id===Number(e.target.value)));document.querySelector('#visibility-field').hidden=!member;document.querySelector('#visibility-field select').value=member?'organization':'private';};
   document.querySelector('#back').onclick=()=>setView('tickets');
@@ -1756,7 +1924,322 @@ function bindTicketTemplates(form) {
   };
   load('');
 }
-async function openTicket(id) {
+
+// Store ticket IDs only. Resolve titles against the current account's accessible list.
+function ticketIds(key) {
+  try {
+    const ids = JSON.parse(localStorage.getItem(draftKey(key)) || '[]');
+    return Array.isArray(ids) ? ids.filter(Number.isSafeInteger) : [];
+  } catch { return []; }
+}
+function saveTicketIds(key, ids) {
+  try { localStorage.setItem(draftKey(key), JSON.stringify(ids)); return true; }
+  catch { return false; }
+}
+function ticketShortcuts() {
+  const available = new Map(state.tickets.map(ticket => [ticket.id, ticket]));
+  const resolve = key => ticketIds(key).map(id => available.get(id)).filter(Boolean);
+  const pinned = resolve('pinned');
+  const recent = resolve('recent');
+  const drafts = [];
+  let newTicket = false;
+  try {
+    const form = JSON.parse(localStorage.getItem(draftKey('ticket-form')) || '{}');
+    newTicket = Boolean(form?.title?.trim() || form?.description?.trim());
+    for (const t of state.tickets) {
+      if (t.status !== 'closed' && t.can_write !== false && localStorage.getItem(draftKey(`ticket-${t.id}`))?.trim()) drafts.push(t);
+    }
+  } catch {}
+  return {pinned, recent, drafts, newTicket};
+}
+const ticketSources = {tickets: 'Заявки', dashboard: 'Рабочий стол', queue: 'Очередь SLA',
+  decisions: 'Мои решения', notifications: 'Уведомления'};
+function ticketSource(id) {
+  if (state.view === 'detail') return state.ticketTrail;
+  if (state.restoringRoute || !ticketSources[state.view]) return null;
+  const selector = state.view === 'tickets' ? '#ticket-list [data-ticket]'
+    : state.view === 'queue' ? '.qrow[data-source="ticket"]' : null;
+  const ids = selector ? [...document.querySelectorAll(selector)].map(el => Number(el.dataset.ticket || el.dataset.record)) : [];
+  return {view: state.view, ids, scroll: window.scrollY, id,
+    expanded: [...document.querySelectorAll('.desk-more')].map(el => el.open),
+    overview: document.querySelector('.ticket-overview')?.open};
+}
+function restoreTicketSource(trail) {
+  if (!trail || state.view !== trail.view) return;
+  document.querySelectorAll('.desk-more').forEach((el, i) => { el.open = !!trail.expanded[i]; });
+  const overview = document.querySelector('.ticket-overview');
+  if (overview && trail.overview != null) overview.open = trail.overview;
+  window.scrollTo({top: trail.scroll, behavior: 'instant'});
+  const row = document.querySelector(`#ticket-list [data-ticket="${trail.id}"],.qrow[data-source="ticket"][data-record="${trail.id}"]`);
+  if (row) {
+    row.focus({preventScroll:true});
+    const rect = row.getBoundingClientRect();
+    if (rect.top < 65 || rect.bottom > innerHeight - 70) row.scrollIntoView({block:'center',behavior:'instant'});
+  }
+}
+function jumpToReply() {
+  document.querySelector('[data-detail-tab="messages"]')?.click();
+  const field = document.querySelector('#message-body');
+  const messages = document.querySelector('[data-pane="messages"] .messages');
+  if (messages) messages.scrollTop = messages.scrollHeight;
+  field?.focus({preventScroll:true});
+  (field || messages)?.scrollIntoView({block:'center',behavior:'instant'});
+}
+function jumpToTicketAction(options) {
+  if (options.reply || ['answer','reply'].includes(options.kind)) return jumpToReply();
+  const selectors = {
+    acceptance: '.acceptance-panel', estimate: '.estimate-panel', pm_estimate: '.estimate-panel',
+    revision: '.estimate-panel', assign: '#assignee', pm_hours: '.pm-hour-decision-form',
+    hours: `[data-hours-approve="${Number(options.ref_id)}"]`
+  };
+  if (!Object.hasOwn(selectors, options.kind)) return;
+  const target = document.querySelector(selectors[options.kind]);
+  if (!target) return;
+  const panel = target.closest('.hours-request, .assignee-wrap') || target;
+  const details = panel.closest('details');
+  if (details) details.open = true;
+  panel.tabIndex = -1;
+  panel.focus({preventScroll:true});
+  panel.scrollIntoView({block:panel.offsetHeight > innerHeight - 160 ? 'start' : 'center', behavior:'instant'});
+}
+const settlementSum = (rows, key) => rows.reduce((a,row) => a+(row[key] || 0),0);
+const settlementMoney = (value, currency='₽') => value == null ? '—' : value.toLocaleString('ru-RU')+' '+currency;
+function settlementFlag(value, payout=false) {
+  return value == null ? 'Не проверено' : value ? (payout?'Выплачено':'Оплачено') : (payout?'Не выплачено':'Не оплачено');
+}
+function settlementPanel(s) {
+  if (!s) return '';
+  const lines = s.work;
+  const summary = (flag,amount,payout) => {
+    const done = lines.filter(w=>w[flag]===1);
+    const value = settlementSum(lines,amount);
+    const label = lines.length && lines.every(w=>w[flag]===lines[0][flag]) ? settlementFlag(lines[0][flag],payout) : lines.length?'Частично':'—';
+    return label+(value?' · '+(payout?settlementMoney(value/100,'$'):settlementMoney(value)):done.length?' · '+hours(settlementSum(done,'minutes')):'');
+  };
+  return `<section class="panel content settlement-panel">
+    <div class="settle-head"><h2>Учёт по заявке</h2><a href="#reconciliation">Сверка</a>
+      <button class="button small primary" id="edit-settlement">Изменить статус и расчёты</button></div>
+    <dl>${[['Статус',statusNames[s.status]],['Согласовано',s.plan_minutes==null?'—':hours(s.plan_minutes)],['Фактически',lines.length?hours(settlementSum(lines,'minutes')):'—'],
+      ['Стоимость',settlementMoney(s.agreed_rub)],['Клиент',summary('client_paid','receipt_rub',false)],['Исполнитель',summary('contractor_paid','payout_cents',true)]]
+      .map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
+    ${s.preliminary_rub!=null?`<small>Предварительная оценка · ${settlementMoney(s.preliminary_rub)}</small>`:''}
+  </section>`;
+}
+function editSettlement(s, fromRegistry=false, selectedKey=null) {
+  const box = document.createElement('dialog');
+  box.className='team-dialog settlement-editor';
+  box.setAttribute('aria-labelledby','settle-title');
+  const hourField = m => m==null?'':Number((m/60).toFixed(4));
+  const options = (values, selected) => Object.entries(values).map(([v,label])=>`<option value="${v}" ${v===String(selected??'')?'selected':''}>${esc(label)}</option>`).join('');
+  const flags = payout => ({'':settlementFlag(null),0:settlementFlag(0,payout),1:settlementFlag(1,payout)});
+  const line = w => `<fieldset class="settle-line" data-key="${esc(w.key)}">
+    <legend>${w.source_row ? esc('Строка · '+w.source_row) : 'Новая строка'}</legend>
+    <div class="settle-grid">
+      <label>Месяц<input type="month" class="field" name="period" required value="${esc(w.period)}"></label>
+      <label>Исполнитель<input class="field" name="contractor" required maxlength="180" value="${esc(w.contractor)}"></label>
+      <label>Факт, ч<input class="field" name="fact" type="number" step="any" min="0" max="10000" required value="${hourField(w.minutes)}" ${w.allocation?'readonly':''}></label>
+    </div>
+    <div class="settle-grid pair">
+      <label>Оплата клиентом<select class="field" name="client_paid">${options(flags(false),w.client_paid)}</select></label>
+      <label>Получено, ₽<input class="field" type="number" min="0" max="100000000" name="receipt" placeholder="Сумма неизвестна" value="${w.receipt_rub??''}"></label>
+      <label>Выплата исполнителю<select class="field" name="contractor_paid">${options(flags(true),w.contractor_paid)}</select></label>
+      <label>Выплачено, USD<input class="field" type="number" min="0" max="1000000" step="0.01" name="payout" placeholder="Сумма неизвестна" value="${w.payout_cents==null?'':w.payout_cents/100}"></label>
+    </div>
+    ${w.allocation?'<small class="muted">Минуты закреплены за строкой реестра. Для изменения распределения откройте «Привязка» в сверке.</small>':''}
+    ${w.note?`<small class="muted">${esc(w.note)}</small>`:''}
+    ${w.key.startsWith('manual-')?'<button class="button small" type="button" data-remove-line>Убрать строку</button>':''}
+  </fieldset>`;
+  const blank = () => ({key:'manual-'+crypto.randomUUID(),contractor:s.assignee||'Не назначен',period:new Date(Date.now()+10800000).toISOString().slice(0,7),minutes:0});
+  const locked = s.act_invoice_id?'disabled':'';
+  box.innerHTML=`<form class="team-dialog-form" id="settlement-form">
+    <header class="team-dialog-head"><h2 id="settle-title">Статус и расчёты · №${s.ticket_id}</h2></header>
+    <div class="team-dialog-body">
+      <strong>${esc(s.title)}</strong>
+      <div class="settle-grid">
+        <label>Статус<select class="field" name="status" ${locked}>${options(statusNames,s.status)}</select></label>
+        <label>Согласовано, ч<input type="number" class="field" name="plan" min="0" max="10000" step="any" value="${hourField(s.plan_minutes)}" ${locked}></label>
+        <label>Стоимость, ₽<input type="number" class="field" name="price" min="0" max="100000000" value="${s.agreed_rub??''}" ${locked}></label>
+      </div>
+      <label hidden id="settle-reopen">Причина открытия · видна клиенту<input class="field" name="reason" minlength="3" maxlength="1000"></label>
+      <p class="muted">${locked?'Статус, план и цена закреплены актом. ':''}Статус изменится в заявке. Финансовые правки попадут в сверку. Они не проводят платежи, не меняют депозит, утверждённые сметы и журнал времени.</p>
+      <div id="settle-lines">${(s.work.length?s.work:[blank()]).map(line).join('')}</div>
+      <button type="button" class="button small" id="settle-add">+ Добавить строку работ</button>
+    </div>
+    <footer><strong id="settle-total" aria-live="polite"></strong><button class="button" type="button" data-cancel>Отмена</button><button class="button primary">Сохранить</button></footer>
+    <div hidden role="alert" class="notice"></div>
+  </form>`;
+  document.body.append(box);
+  const form=box.querySelector('form'), f=form.elements, save=form.querySelector('button.primary');
+  const lines=box.querySelector('#settle-lines');
+  const amount = (el,k=1) => el.value===''?null:Math.round(el.valueAsNumber*k);
+  function paint() {
+    const reopen=s.status==='closed' && f.status.value!=='closed';
+    box.querySelector('#settle-reopen').hidden=!reopen;
+    f.reason.required=reopen;
+    const total=[...lines.querySelectorAll('[name=fact]')].reduce((n,el)=>n+(amount(el,60)||0),0);
+    box.querySelector('#settle-total').textContent='Факт · '+hours(total);
+  }
+  form.oninput=paint;
+  form.onchange=paint;
+  box.querySelector('#settle-add').onclick=()=>{
+    lines.insertAdjacentHTML('beforeend',line(blank()));
+    lines.lastElementChild.querySelector('[name=contractor]').focus();
+    paint();
+  };
+  lines.onclick=e=>{if(e.target.closest('[data-remove-line]')){e.target.closest('fieldset').remove();paint();}};
+  const close=()=>box.close();
+  box.querySelector('[data-cancel]').onclick=close;
+  window.addEventListener('hashchange',close,{once:true});
+  box.onclose=()=>{window.removeEventListener('hashchange',close);box.remove();};
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(save.disabled)return;
+    const rows=[...lines.querySelectorAll('fieldset')].map(el=>{
+      const r=el.elements;
+      return {key:el.dataset.key,period:r.period.value,contractor:r.contractor.value.trim(),minutes:amount(r.fact,60),
+        client_paid:r.client_paid.value===''?null:Number(r.client_paid.value),contractor_paid:r.contractor_paid.value===''?null:Number(r.contractor_paid.value),
+        receipt_rub:amount(r.receipt),payout_cents:amount(r.payout,100)};
+    }).filter(w=>s.work.some(x=>x.key===w.key)||w.minutes||w.receipt_rub!=null||w.payout_cents!=null||w.client_paid!=null||w.contractor_paid!=null);
+    const payload={version:s.version,status:f.status.value,reason:f.reason.value,plan_minutes:amount(f.plan,60),agreed_rub:amount(f.price),work:rows};
+    const nav=navigationSnapshot();
+    save.disabled=true;
+    try {
+      await api('/billing/reconciliation/'+s.ticket_id,{method:'PATCH',body:JSON.stringify(payload)});
+    } catch(err) {
+      const error=box.querySelector('[role=alert]');
+      error.hidden=false;error.textContent=err.message;
+      save.disabled=false;
+      return;
+    }
+    close();
+    try { localStorage.setItem('billing-reconciliation-refresh',String(Date.now())); } catch {}
+    if(!isNavigationCurrent(nav))return;
+    toast('Заявка и сверка обновлены');
+    if(fromRegistry)await renderReconciliation();
+    else await reloadAfterDecision(s.ticket_id);
+  };
+  paint();
+  box.showModal();
+  if(selectedKey){
+    const target=[...lines.children].find(el=>el.dataset.key===selectedKey);
+    target?.classList.add('settle-selected');
+    target?.scrollIntoView({block:'center'});
+  }
+}
+window.addEventListener('storage',e=>{
+  if(e.key==='billing-reconciliation-refresh' && state.view==='reconciliation')renderReconciliation();
+});
+
+function editTicket(t) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'team-dialog ticket-edit';
+  dialog.setAttribute('aria-labelledby','ticket-edit-title');
+  const choices = (values,current) => Object.entries(values).map(([v,label]) =>
+    `<option value="${v}" ${current===v?'selected':''}>${esc(label)}</option>`).join('');
+  const custom = t.service_type?.startsWith('custom:');
+  dialog.innerHTML = `<form class="team-dialog-form" id="ticket-edit-form">
+    <header class="team-dialog-head"><h2 id="ticket-edit-title">Редактирование заявки №${t.id}</h2></header>
+    <div class="team-dialog-body form">
+      <label>Название<input class="field" name="title" maxlength="140" minlength="3" required value="${esc(t.title)}"></label>
+      <label>Описание<textarea class="field" name="description" rows="7" required minlength="5" maxlength="10000">${esc(t.description)}</textarea></label>
+      <label>Тип задачи<select class="field" name="service_type">${choices({...serviceNames,custom:'Свой вариант'},custom?'custom':t.service_type)}</select></label>
+      <label id="edit-topic">Свой тип задачи<input class="field" name="topic" maxlength="80" value="${custom?esc(t.service_type.slice(7)):''}"></label>
+      <label>Приоритет<select class="field" name="priority" ${t.status==='closed'?'disabled':''}>${choices(priorityNames,t.priority)}</select></label>
+      <small class="muted">Название и описание видны клиенту. Изменения не затронут статус, учёт времени и расчёты.</small>
+      <div role="alert" class="notice" hidden></div>
+    </div>
+    <footer><button type="button" class="button" data-cancel>Отмена</button><button class="button primary">Сохранить</button></footer>
+  </form>`;
+  document.body.append(dialog);
+  const form = dialog.querySelector('form'), fields = form.elements;
+  const error = form.querySelector('[role=alert]');
+  const save = form.querySelector('.primary');
+  const cancel = form.querySelector('[data-cancel]');
+  const toggle = () => {
+    const visible = fields.service_type.value==='custom';
+    form.querySelector('#edit-topic').hidden = !visible;
+    fields.topic.required = visible;
+  };
+  fields.service_type.onchange = toggle;
+  toggle();
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = event => { if (save.disabled) event.preventDefault(); };
+  const closeEditor = () => dialog.close();
+  window.addEventListener('hashchange', closeEditor, {once:true});
+  dialog.onclose = () => {
+    window.removeEventListener('hashchange', closeEditor);
+    dialog.remove();
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    const payload = {
+      title: fields.title.value.trim(), description: fields.description.value.trim(),
+      service_type: fields.service_type.value==='custom' ? 'custom:'+fields.topic.value.trim() : fields.service_type.value,
+      priority:fields.priority.value, updated_at:t.updated_at
+    };
+    error.hidden = true;
+    save.disabled = cancel.disabled = true;
+    const nav = navigationSnapshot();
+    try {
+      await api('/tickets/'+t.id,{method:'PATCH',body:JSON.stringify(payload)});
+    } catch (err) {
+      save.disabled = cancel.disabled = false;
+      error.hidden = false;
+      error.textContent = err.message;
+      error.scrollIntoView({block:'nearest'});
+      return;
+    }
+    dialog.close();
+    if (!isNavigationCurrent(nav)) return;
+    toast('Заявка №'+t.id+' сохранена');
+    await reloadAfterDecision(t.id);
+  };
+  dialog.showModal();
+  fields.title.focus();
+}
+
+function ticketTools(t, canReply) {
+  const ids = state.ticketTrail?.ids || [];
+  const index = ids.indexOf(t.id);
+  const pinned = ticketIds('pinned').includes(t.id);
+  const step = (n, label) => `<button class="button small" aria-label="${label}" title="${label}" data-step-ticket="${ids[index+n] || ''}" ${ids[index+n] ? '' : 'disabled'}>${icon('arrow',16)}</button>`;
+  return `<div class="ticket-tools-strip" role="group" aria-label="Действия с заявкой">
+    <button class="button small" id="jump-reply">${icon('chat',16)}${canReply ? 'Ответить' : 'Переписка'}</button>
+    ${isDispatcher()?'<button type="button" class="button small" id="edit-ticket">Редактировать</button>':''}
+    <button class="button small" id="pin-ticket" aria-pressed="${pinned}">${icon('star',16)}<span>${pinned ? 'Закреплено' : 'Закрепить'}</span></button>
+    <button class="button small" id="copy-ticket" aria-label="Скопировать ссылку на заявку" title="Скопировать ссылку на заявку">${icon('link',16)}<span>Ссылка</span></button>
+    ${index >= 0 && ids.length > 1 ? `<div class="ticket-stepper">${step(-1,'Предыдущая заявка')}<span>${index + 1} из ${ids.length}</span>${step(1,'Следующая заявка')}</div>` : ''}
+  </div>`;
+}
+function bindTicketTools(t) {
+  document.querySelector('#edit-settlement')?.addEventListener('click',()=>editSettlement(t.settlement));
+  document.querySelector('#edit-ticket')?.addEventListener('click', () => editTicket(t));
+  document.querySelector('#jump-reply').onclick = jumpToReply;
+  document.querySelector('#pin-ticket').onclick = e => {
+    const ids = ticketIds('pinned');
+    const pin = !ids.includes(t.id);
+    if (!saveTicketIds('pinned', pin ? [t.id, ...ids] : ids.filter(id => id !== t.id)))
+      return toast('Браузер не разрешил сохранить закрепление', 'error');
+    e.currentTarget.setAttribute('aria-pressed', String(pin));
+    e.currentTarget.querySelector('span').textContent = pin ? 'Закреплено' : 'Закрепить';
+    toast(pin ? 'Заявка закреплена на рабочем столе' : 'Заявка откреплена');
+  };
+  document.querySelector('#copy-ticket').onclick = async () => {
+    const url = new URL(`/?login=1#ticket/${t.id}`, location.origin).href;
+    try { await navigator.clipboard.writeText(url); toast('Ссылка скопирована'); }
+    catch { window.prompt('Скопируйте ссылку на заявку', url); }
+  };
+  document.querySelectorAll('[data-step-ticket]').forEach(button => button.onclick = () => {
+    const id = Number(button.dataset.stepTicket);
+    if (document.querySelector('#message-form [name=files]')?.files.length &&
+        !confirm('При переходе прикреплённые файлы придётся выбрать заново. Перейти к другой заявке?')) return;
+    if (id) openTicket(id);
+  });
+}
+async function openTicket(id, options = {}) {
+  const trail = ticketSource(id);
+  const enteringTicket = state.view !== 'detail' || state.current?.ticket?.id !== id;
   const navigation = beginNavigation();
   if(state.view!=='detail'||state.current?.ticket?.id!==id)delayedLoading(`Заявка №${id}`,'detail');
   try {
@@ -1768,11 +2251,28 @@ async function openTicket(id) {
       api(`/tickets/${id}/git-links`).catch(()=>[])
     ]);
     if (!isNavigationCurrent(navigation)) return;
+    state.ticketTrail = trail ? {...trail, id} : null;
+    if (enteringTicket) saveTicketIds('recent', [id, ...ticketIds('recent').filter(value => value !== id)].slice(0, 10));
     state.current = { ...detail, assignee_profile: profile };
     if (!sameTicket) state.detailTab = 'messages';
     state.gitLinks = gitLinks;
     state.view = 'detail'; state.error = ''; render();
-  } catch(error) { if (isNavigationCurrent(navigation)) showError(error); }
+    if (enteringTicket) window.scrollTo({top:0,behavior:'instant'});
+    if (options?.reply || options?.kind) queueMicrotask(() => {
+      if (state.view === 'detail' && state.current.ticket.id === id) jumpToTicketAction(options);
+    });
+  } catch(error) {
+    if (!isNavigationCurrent(navigation)) return;
+    if (!enteringTicket) return showError(error);
+    clearTimeout(loadingTimer);
+    state.current = null;
+    state.view = 'tickets';
+    shell(`Заявка №${Number(id)}`, '', `<section class="panel content"><p role="alert">${esc(error.message)}</p>
+      <button class="button" id="ticket-list-return">К заявкам</button>
+      <button class="button" id="ticket-retry">Повторить</button></section>`);
+    document.querySelector('#ticket-list-return').onclick = () => setView('tickets');
+    document.querySelector('#ticket-retry').onclick = () => openTicket(id, options);
+  }
 }
 /* ---------- Переписка: ответы, прочтение, итоги встреч ---------- */
 const viewerSide = () => state.user.role === 'customer' ? 'customer' : 'team';
@@ -1890,6 +2390,76 @@ async function markRead(kind, record, messages) {
     loadNotifications().catch(() => {});
   } catch {}
 }
+function intakeNext(t){
+  const i=t.intake, pm=i.managers.join(', ')||'Руководитель проекта', worker=t.assignee_name||'Исполнитель';
+  if(t.declined)return ['Отказ от заявки','Работа отменена'];
+  if(t.status==='closed')return ['Заявка закрыта','Работа завершена'];
+  if(t.status==='done')return ['Приёмка','Ожидаем решение клиента','acceptance'];
+  if(t.estimate_state==='pending_pm')return ['Проверить оценку и подготовить предложение',pm,'pm_estimate'];
+  if(t.estimate_state==='pending')return ['Предложение на согласовании','Ожидаем решение клиента','estimate'];
+  if(['revision_requested','pm_revision_requested'].includes(t.estimate_state))return ['Доработать оценку',worker,'estimate'];
+  if(t.estimate_state==='rejected')return ['Уточнить причину отказа и дальнейшие действия',pm,'estimate'];
+  if(t.status==='waiting')return ['Ждём ответа заказчика',pm];
+  if(t.status==='working'||t.estimate_state==='approved'||t.approved_minutes){
+    if(!t.assignee_id)return ['Назначить исполнителя',pm,'assign'];
+    return [t.status==='working'?'Выполнить работу и учесть время':'Передать согласованную заявку в работу',worker];
+  }
+  if(i.plan==='later')return ['Отложено · вернуться к планированию',pm];
+  if(!i.outcome.trim())return ['Уточнить ожидаемый результат',pm];
+  if(i.plan==='unknown')return ['Согласовать приоритет и план месяца',pm];
+  if(i.inputs==='waiting')return ['Запросить недостающие данные или доступы',pm];
+  if(i.inputs!=='ready')return ['Проверить постановку и доступы',t.assignee_name||pm];
+  if(!t.assignee_id)return ['Назначить исполнителя для оценки',pm,'assign'];
+  return ['Оценить трудозатраты и сроки',worker,'estimate'];
+}
+
+function intakePanel(t){
+  const i=t.intake, [step,owner,jump]=intakeNext(t);
+  const readonly=!i.lead&&!t.can_write;
+  const select=(name,label,options,locked)=>`<label>${label}<select name="${name}" class="field" ${locked?'disabled':''}>
+    ${Object.entries(options).map(([v,text])=>`<option value="${v}" ${i[name]===v?'selected':''}>${text}</option>`).join('')}</select></label>`;
+  return `<section class="panel content intake" id="ticket-intake">
+    <div class="intake-head"><div><small class="muted">Маршрут заявки · ${esc(owner)}</small><strong>${esc(step)}</strong></div>
+    ${jump&&(jump!=='assign'||isDispatcher())?`<button class="button small" data-jump="${jump}">${jump==='assign'?'К назначению':jump==='acceptance'?'К приёмке':'К оценке'}</button>`:''}</div>
+    <details><summary>Регистрация и технический разбор · ${esc(i.month)}</summary>
+    <form class="form"><small class="muted">Видно только команде. Здесь можно зафиксировать итоги встречи. Статус и согласования заявки сохраняются отдельно.</small>
+      <div class="intake-grid">
+      ${select('source','Источник',{unknown:'Не указан',desk:'Биллинг',telegram:'Telegram',max:'MAX',bitrix:'Bitrix24',meeting:'Установочная встреча',other:'Другой канал'},!i.lead)}
+      ${select('plan','Решение по плану',{unknown:'На согласовании',current:'В плане на '+i.month,later:'Перенесено'},!i.lead)}
+      ${select('inputs','Данные и доступы',{unknown:'Нужно проверить',ready:'Всё необходимое есть',waiting:'Нужно запросить'},readonly)}
+      </div>
+      <label>Ожидаемый результат<textarea class="field" rows="2" name="outcome" maxlength="1500" ${i.lead?'':'readonly'}>${esc(i.outcome)}</textarea></label>
+      <label>Технический разбор и недостающие данные<textarea class="field" rows="2" name="note" maxlength="1500" placeholder="Укажите, какие права нужны. Пароли здесь не храните." ${readonly?'readonly':''}>${esc(i.note)}</textarea></label>
+      ${i.lead?`<label>Номер сделки Bitrix24 за ${esc(i.month)}<input class="field" name="deal" inputmode="numeric" pattern="[1-9][0-9]{0,17}" value="${esc(i.deal)}" placeholder="Не указан"></label><small class="muted">Общий для заявок этого клиента за месяц регистрации. Сделку в Bitrix24 создайте отдельно.</small>`:''}
+      <div class="delivery-tools">${readonly?'':'<button class="button primary small">Сохранить разбор</button>'}<span role="status">${i.updated_by?esc(i.updated_by)+' · '+date(i.updated_at):''}</span></div>
+    </form></details></section>`;
+}
+function bindIntake(t){
+  const panel=document.querySelector('#ticket-intake');
+  if(!panel)return;
+  const form=panel.querySelector('form'), button=form.querySelector('button'), f=form.elements;
+  panel.querySelector('[data-jump]')?.addEventListener('click',e=>jumpToTicketAction({kind:e.currentTarget.dataset.jump}));
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(!button||button.disabled)return;
+    const data={version:t.intake.version};
+    for(const k of ['source','plan','inputs','note','outcome','deal'])if(f.namedItem(k))data[k]=f.namedItem(k).value;
+    if(t.intake.deal&&data.deal!==t.intake.deal&&!confirm('Изменить номер сделки у всех заявок этого клиента за '+t.intake.month+'?'))return;
+    const controls=form.querySelectorAll('input:not(:disabled),textarea:not(:disabled),select:not(:disabled),button');
+    controls.forEach(el=>el.disabled=true);
+    try{
+      const updated=await api('/tickets/'+t.id+'/intake',{method:'PUT',body:JSON.stringify(data)});
+      if(!panel.isConnected)return;
+      t.intake=updated;
+      panel.outerHTML=intakePanel(t);
+      bindIntake(t);
+      document.querySelector('#ticket-intake details').open=true;
+      toast('Разбор сохранён');
+    }catch(error){form.querySelector('[role=status]').textContent=error.message;}
+    finally{controls.forEach(el=>el.disabled=false);}
+  };
+}
+
 function ticketProgress(ticket, estimates) {
   if (ticket.declined) return `<div class="notice">Заказчик отказался от заявки — работа не выполнялась.</div>`;
   const estimate = estimates[0];
@@ -1955,9 +2525,24 @@ function attachCsatHandlers(t) {
 async function loadInternalNotes(ticketId) {
   if (state.user.role === 'customer') return;
   try {
-    state.internalNotes = await api(`/tickets/${ticketId}/internal-notes`);
+    const account = state.user.id;
+    const notes = await api(`/tickets/${ticketId}/internal-notes`);
+    if (state.user?.id !== account || state.current?.ticket.id !== ticketId || !document.querySelector('#internal-notes-container')) return;
+    const old = document.querySelector('#internal-note-body');
+    const focused = old && old === document.activeElement;
+    const pos = old?.selectionStart;
+    state.internalNotes = notes;
     renderInternalNotes(ticketId);
-  } catch(e) {}
+    const list = document.querySelector('.internal-notes-list');
+    if (list) list.scrollTop = list.scrollHeight;
+    if (focused) {
+      const field = document.querySelector('#internal-note-body');
+      field?.focus({preventScroll:true});
+      field?.setSelectionRange(pos,pos);
+    }
+  } catch(e) {
+    if (state.current?.ticket.id === ticketId && state.view==='ticket-chat') showError(e);
+  }
 }
 
 function renderInternalNotes(ticketId) {
@@ -1985,12 +2570,12 @@ function renderInternalNotes(ticketId) {
             </div>
             <div>${esc(n.body)}</div>
           </div>
-        `).join('') || '<div class="muted" style="font-size:12.5px;padding:4px 0">Заметок пока нет. Зафиксируйте технические детали, пароли или ход задачи.</div>'}
+        `).join('') || '<div class="muted" style="font-size:12.5px;padding:4px 0">Здесь можно обсудить ход работ с коллегами.</div>'}
       </div>
-      <form class="internal-note-form" id="internal-note-form">
+      ${state.current.ticket.can_write === false ? '<p class="muted">Только чтение</p>' : `<form class="internal-note-form"  id="internal-note-form">
         <textarea id="internal-note-body" data-draft="note-${ticketId}" name="body" required placeholder="Добавить внутреннюю заметку… @Имя — уведомить коллегу" maxlength="5000"></textarea>
-        <button class="button">Записать</button>
-      </form>
+        <button class="button">Добавить заметку</button>
+      </form>`}
     </section>
   `;
   bindDrafts(container);
@@ -2006,7 +2591,9 @@ function renderInternalNotes(ticketId) {
       });
       clearDraft(`note-${ticketId}`);
       await loadInternalNotes(ticketId);
+      if (state.view === 'ticket-chat') updateInboxSoon();
     } catch(err) {
+      btn.disabled = false;
       showError(err);
     }
   });
@@ -2067,7 +2654,27 @@ function renderCannedMenuItems() {
 }
 
 function ticketChatComposer(t, viewer, staff) {
-  return viewer ? '<div class="content muted">У вас доступ только к просмотру заявки.</div>' : t.status !== 'closed' ? `<form class="composer" id="message-form">${replyBar('ticket', t.id)}<label class="visually-hidden" for="message-body">Сообщение</label><textarea id="message-body" data-draft="ticket-${t.id}" name="body" required maxlength="10000" placeholder="${staff ? 'Напишите сообщение заказчику…' : 'Напишите сообщение команде…'}"></textarea><div class="composer-files" id="message-files" aria-live="polite"></div><div class="composer-bar"><label class="upload-label">${icon('paperclip', 15)}Файлы<input name="files" type="file" multiple accept="${ALLOWED_FILES.join(',')}"></label><span class="composer-hint">Ctrl + Enter — отправить</span><button class="button primary">Отправить</button></div></form>` : '<div class="content muted">Заявка закрыта. Переписка доступна для чтения.</div>';
+  return viewer ? '<div class="content muted">Переписка доступна только для чтения.</div>' : t.status !== 'closed' ? `<form class="composer" id="message-form">${replyBar('ticket', t.id)}<label class="visually-hidden" for="message-body">Сообщение</label><textarea id="message-body" data-draft="ticket-${t.id}" name="body" required maxlength="10000" placeholder="${staff ? 'Напишите сообщение заказчику…' : 'Напишите сообщение команде…'}"></textarea><div class="composer-files" id="message-files" aria-live="polite"></div><div class="composer-bar"><label class="upload-label">${icon('paperclip', 15)}Файлы<input name="files" type="file" multiple accept="${ALLOWED_FILES.join(',')}"></label><span class="composer-hint">Ctrl + Enter — отправить</span><button class="button primary">Отправить</button></div></form>` : '<div class="content muted">Заявка закрыта. Переписка доступна для чтения.</div>';
+}
+async function finishInboxSend(form, kind, id) {
+  if (!form.isConnected) return;
+  form.elements.body.value = '';
+  delete form.dataset.requestId;
+  state.replyTo = null;
+  const bar = form.querySelector('#reply-bar');
+  if (bar) bar.outerHTML = replyBar(kind, id);
+  const button = form.querySelector('button.primary');
+  if (button.dataset.idleLabel) button.textContent = button.dataset.idleLabel;
+  delete button.dataset.idleLabel;
+  delete button.dataset.submitBusy;
+  button.disabled = false;
+  button.removeAttribute('aria-busy');
+  form.removeAttribute('aria-busy');
+  updateInboxSoon();
+  await refreshConversation(kind, id);
+  if (!form.isConnected) return;
+  const box = document.querySelector(kind === 'chat' ? '#chat-messages' : '#ticket-chat-messages');
+  if (box) box.scrollTop = box.scrollHeight;
 }
 function bindTicketChatComposer(t, reload) {
   bindCtrlEnter('#message-form');
@@ -2075,6 +2682,7 @@ function bindTicketChatComposer(t, reload) {
   if (messageForm) bindFilePicker(messageForm, messageForm.elements.body, messageForm.elements.files, messageForm.querySelector('#message-files'), document.querySelector('.conversation'));
   messageForm?.addEventListener('submit', async e => {
     e.preventDefault(); const form = e.target;
+    const account = state.user.id;
     if (!form.elements.body.value.trim() && !form.elements.files.files.length) return showError(new Error('Введите сообщение или прикрепите файл'));
     const button = form.querySelector('button.primary'); button.disabled = true;
     try {
@@ -2085,7 +2693,11 @@ function bindTicketChatComposer(t, reload) {
       }
       const body = form.elements.body.value.trim();
       if (body) await api(`/tickets/${t.id}/messages`, { method: 'POST', body: JSON.stringify({ body, request_id: form.dataset.requestId ||= crypto.randomUUID(), reply_to_id: replyToId('ticket', t.id) }) });
-      clearDraft(`ticket-${t.id}`); state.replyTo = null; state.justSent = true; await refresh(); await reload();
+      if (state.user?.id !== account) return;
+      clearDraft(`ticket-${t.id}`);
+      if (!form.isConnected) return;
+      if (state.view === 'ticket-chat') return await finishInboxSend(form, 'ticket', t.id);
+      state.replyTo = null; state.justSent = true; await refresh(); await reload();
     } catch (error) { showError(error); } finally { button.disabled = false; }
   });
 }
@@ -2096,7 +2708,8 @@ function renderDetail() {
   const dispatcher = isDispatcher();
   const viewer = (staff && t.can_write === false) || !staff && t.visibility === 'organization' && state.organizations.some(o => o.id === t.organization_id && o.members.some(m => m.user_id === state.user.id && m.role === 'viewer'));
   const canStatus = staff && t.status !== 'closed' && (state.user.role === 'admin' || t.assignee_id === state.user.id);
-  const late = ticketSla(t).filter(s => s.tone === 'late');
+  const hasApprovedEstimate = estimates.some(e => e.state === 'approved');
+  const late = ticketSla(t).filter(s => s.tone === 'late' && !(s.label === 'Оценка' && (hasApprovedEstimate || ['working', 'done', 'closed'].includes(t.status))) && t.status !== 'closed');
   const prioBadge = `<span class="badge priority-${esc(t.priority || 'normal')}">${esc(priorityNames[t.priority] || 'Обычный')}</span>`;
   const badges = `<span class="badge ${esc(t.status)}">${statusNames[t.status]}</span>${prioBadge}${late.map(s => `<span class="sla late">${icon('clock', 13)}${s.label} ${s.label === 'Ответ' ? 'просрочен' : 'просрочена'} на ${formatDuration(-s.diff)}</span>`).join('')}<span class="badge">${esc(serviceLabel(t.service_type))}</span>`;
   const lead = [`№${t.id}`, staff ? (t.customer_company || t.customer_name) : '', `создана ${date(t.created_at)}`, t.organization_id ? (t.visibility === 'organization' ? 'видна всей компании' : 'личная заявка') : ''].filter(Boolean).map(esc).join(' · ');
@@ -2104,8 +2717,9 @@ function renderDetail() {
   const claimBtn = canClaim ? `<button type="button" class="button small btn-claim-ticket" data-claim-ticket="${t.id}" title="Взять заявку себе">${icon('user', 13)} Взять себе</button>` : '';
   const assignee = dispatcher ? `<div class="assignee-wrap"><select id="assignee" aria-label="Ответственный"><option value="">Без ответственного</option>${state.staff.map(x => `<option value="${x.id}">${esc(staffLabel(x))}</option>`).join('')}</select>${claimBtn}</div>` : `<div class="assignee-wrap"><span class="meta-person">${t.assignee_id ? avatarOf(t.assignee_id, t.assignee_name) : ''}${esc(t.assignee_name || 'Не назначен')}</span>${claimBtn}</div>`;
   const canReply = !viewer && t.status !== 'closed';
-  const chat = timeline(messages, state.current.meeting_summaries, m => messageHtml(m, { header: `${esc(m.author_name)} · ${date(m.created_at)}`, canReply }), state.current.attachments || []).map(x => x.html).join('') || `<div class="empty">${canReply ? 'Сообщений пока нет. Напишите первое сообщение.' : 'Сообщений пока нет. Здесь появится история переписки.'}</div>`;
-    const eventText = e => e.kind==='priority'?'приоритет изменён на «'+(priorityNames[e.new_value]||e.new_value)+'»':e.kind==='service_budget'?(state.user.role==='customer'?'условия сопровождения обновлены':'лимит сопровождения изменён: '+(e.new_value==='unlimited'?'без ограничения':hours(Number(e.new_value)))):e.kind==='owner_help'?'отправлен запрос менеджеру на восстановление владельца':e.kind === 'reopen' ? 'заявка возвращена в работу: ' + esc(e.new_value) : e.kind === 'admin_status_correction' ? 'статус исправлен администратором на «' + esc(statusNames[e.new_value] || e.new_value) + '»' : e.kind === 'participants' ? 'состав участников заявки изменён' : e.kind === 'status' ? 'статус изменён на «' + esc(statusNames[e.new_value] || e.new_value) + '»' : e.kind === 'acceptance' ? (e.new_value === 'accepted' ? 'работа принята' : 'работа возвращена на доработку') : e.kind === 'decline' ? 'заказчик отказался от заявки' : e.kind === 'merged' ? `заявка объединена с №${esc(e.new_value)}` : e.kind === 'merged_from' ? `присоединена заявка №${esc(e.new_value)}` : 'ответственный изменён';
+  const chatEntries = timeline(messages, state.current.meeting_summaries, m => messageHtml(m, { header: `${esc(m.author_name)} · ${date(m.created_at)}`, canReply }), state.current.attachments || []);
+  const chat = chatEntries.map(x => x.html).join('') || `<div class="empty">${canReply ? 'Сообщений пока нет. Напишите первое сообщение.' : 'Сообщений пока нет. Здесь появится история переписки.'}</div>`;
+    const eventText = e => e.kind==='edited' ? 'изменены поля «'+e.new_value.split(',').map(key=>({title:'Название',description:'Описание',service_type:'Тип задачи'})[key]).join('», «')+'»' : e.kind==='priority'?'приоритет изменён на «'+(priorityNames[e.new_value]||e.new_value)+'»':e.kind==='service_budget'?(state.user.role==='customer'?'условия сопровождения обновлены':'лимит сопровождения изменён: '+(e.new_value==='unlimited'?'без ограничения':hours(Number(e.new_value)))):e.kind==='owner_help'?'отправлен запрос менеджеру на восстановление владельца':e.kind === 'reopen' ? 'заявка возвращена в работу: ' + esc(e.new_value) : e.kind === 'admin_status_correction' ? 'статус исправлен администратором на «' + esc(statusNames[e.new_value] || e.new_value) + '»' : e.kind === 'participants' ? 'состав участников заявки изменён' : e.kind === 'status' ? 'статус изменён на «' + esc(statusNames[e.new_value] || e.new_value) + '»' : e.kind === 'acceptance' ? (e.new_value === 'accepted' ? 'работа принята' : 'работа возвращена на доработку') : e.kind === 'decline' ? 'заказчик отказался от заявки' : e.kind === 'merged' ? `заявка объединена с №${esc(e.new_value)}` : e.kind === 'merged_from' ? `присоединена заявка №${esc(e.new_value)}` : 'ответственный изменён';
   const history = events.map(e => `<li><div>${esc(e.actor_name)}: ${eventText(e)}<small>${date(e.created_at)}</small></div></li>`).join('');
   const person = state.current.assignee_profile;
   if (!staff && state.detailTab === 'notes') state.detailTab = 'messages';
@@ -2114,22 +2728,28 @@ function renderDetail() {
   const composer = ticketChatComposer(t, viewer, staff);
   const priorityControl = staff ? `<select id="ticket-priority" class="field compact" aria-label="Приоритет">${Object.entries(priorityNames).map(([k,v])=>`<option value="${k}" ${(t.priority||'normal')===k?'selected':''}>${v}</option>`).join('')}</select>` : `<span class="badge priority-${esc(t.priority || 'normal')}">${esc(priorityNames[t.priority] || 'Обычный')}</span>`;
   const participants = state.current.participants || [];
-  const participantsList = participants.length ? `<div class="participants-list" style="margin-top:12px;border-top:1px solid var(--line-light);padding-top:10px;"><span class="eyebrow" style="margin-bottom:6px;display:block;">Участники команды (${participants.length})</span>${participants.map(p=>`<div class="team-person org-person" style="padding:4px 0;"><span class="org-member-identity">${avatar(p,'small')}<span><strong>${esc(p.name)}</strong><small>${esc([(p.functions||[teamRoleNames[p.team_role]]).filter(Boolean).join(', '), p.job_title].filter(Boolean).join(' · ') || 'Специалист')}</small></span></span></div>`).join('')}</div>` : '';
+  const participantRoles = {executor:'Исполнитель', reviewer:'Проверяющий', observer:'Наблюдатель'};
+  const participantsList = participants.length ? `<div class="ticket-participants">
+    <span class="eyebrow">Участники команды (${participants.length})</span>
+    ${participants.map(p=>`<div class="ticket-member">${avatar(p,'small')}
+      <div><strong>${esc(p.name)}</strong><small>${esc(participantRoles[p.participation] || p.job_title || 'Специалист')}</small></div>
+    </div>`).join('')}</div>` : '';
   const meta = `<dl class="meta"><dt>Заказчик</dt><dd>${esc(t.customer_name)}${staff && t.customer_company ? `<small>${esc(t.customer_company)}</small>` : ''}</dd><dt>Ответственный</dt><dd>${staff ? assignee : (t.assignee_name ? `<span class="meta-person">${avatarOf(t.assignee_id, t.assignee_name)}${esc(t.assignee_name)}</span>` : '<span class="muted">Назначается поддержкой</span>')}</dd><dt>Приоритет</dt><dd>${priorityControl}</dd><dt>Тип задачи</dt><dd>${esc(serviceLabel(t.service_type))}</dd>${t.organization_id ? `<dt>Видимость</dt><dd>${t.visibility === 'organization' ? 'Вся компания' : 'Личная заявка'}</dd>` : ''}<dt>Создана</dt><dd>${date(t.created_at)}</dd>${t.created_by_name ? `<dt>Создал</dt><dd>${esc(t.created_by_name)}</dd>` : ''}</dl>`;
   const personCard = person ? `<section class="panel content assigned-person"><div class="person-heading">${avatar(person)}<div><span class="eyebrow">${staff ? 'Ответственный' : 'Ваш специалист по заявке'}</span><h2>${esc(person.name)}</h2><p>${esc([(person.function_names||[teamRoleNames[person.team_role]]).filter(Boolean).join(", "),person.job_title].filter(Boolean).join(' · ') || 'Специалист команды')}</p></div></div>${person.bio ? `<p class="person-bio">${esc(person.bio)}</p>` : ''}${participantsList}</section>` : (participants.length ? `<section class="panel content assigned-person">${participantsList}</section>` : '');
-  const body = `${ticketProgress(t, estimates)}<div class="detail-grid"><div>${staff ? '' : clientEta(t)}${t.next_step ? `<div class="next-step"><span>Следующий шаг</span><strong>${esc(t.next_step)}</strong></div>` : ''}<section class="panel content"><h2>Описание задачи</h2><p class="description">${esc(t.description)}</p>${state.current.linked_chat ? `<button class="button linked-chat" id="linked-chat">${icon('chat', 16)}Обсуждение в общем чате</button>` : ''}</section><section class="panel conversation"><div class="tabs" role="tablist" aria-label="Обсуждение заявки">${tabButton('messages', 'Переписка', messages.length)}${staff ? tabButton('notes', 'Заметки команды', undefined, icon('lock', 14)) : ''}${tabButton('history', 'История', events.length)}</div><div class="tab-pane" data-pane="messages" ${tab !== 'messages' ? 'hidden' : ''}><div class="messages">${chat}</div>${composer}</div>${staff ? `<div class="tab-pane" data-pane="notes" ${tab !== 'notes' ? 'hidden' : ''}><div id="internal-notes-container"></div></div>` : ''}<div class="tab-pane" data-pane="history" ${tab !== 'history' ? 'hidden' : ''}>${history ? `<ol class="events">${history}</ol>` : '<div class="empty">В истории пока нет событий.</div>'}</div></section>${renderCsat(t, staff)}</div><div><section class="panel content"><h2>Детали</h2>${meta}</section>${personCard}</div></div>`;
+  const body = `${ticketProgress(t, estimates)}<div class="detail-grid"><div>${staff&&t.intake?intakePanel(t):''}${staff ? '' : clientEta(t)}${t.next_step ? `<div class="next-step"><span>Следующий шаг</span><strong>${esc(t.next_step)}</strong></div>` : ''}<section class="panel content"><h2>Описание задачи</h2><p class="description">${esc(t.description)}</p>${state.current.linked_chat ? `<button class="button linked-chat" id="linked-chat">${icon('chat', 16)}Обсуждение в общем чате</button>` : ''}</section><section class="panel conversation"><div class="tabs" role="tablist" aria-label="Обсуждение заявки">${tabButton('messages', 'Переписка', chatEntries.length)}${staff ? tabButton('notes', 'Заметки команды', undefined, icon('lock', 14)) : ''}${tabButton('history', 'История', events.length)}</div><div class="tab-pane" data-pane="messages" ${tab !== 'messages' ? 'hidden' : ''}><div class="messages">${chat}</div>${composer}</div>${staff ? `<div class="tab-pane" data-pane="notes" ${tab !== 'notes' ? 'hidden' : ''}><div id="internal-notes-container"></div></div>` : ''}<div class="tab-pane" data-pane="history" ${tab !== 'history' ? 'hidden' : ''}>${history ? `<ol class="events">${history}</ol>` : '<div class="empty">В истории пока нет событий.</div>'}</div></section>${renderCsat(t, staff)}</div><div><section class="panel content"><h2>Детали</h2>${meta}</section>${personCard}</div></div>`;
   const topClaimAction = canClaim ? `<button type="button" class="button primary btn-claim-ticket" data-claim-ticket="${t.id}">${icon('user', 14)}<span>Взять себе</span></button>` : '';
-  shell(t.title, topClaimAction, body, { crumbs: `<button class="crumb-link" id="back">Заявки</button><span aria-hidden="true">/</span><span>№${t.id}</span>`, badges, lead });
+  shell(t.title, topClaimAction, ticketTools(t, canReply) + settlementPanel(t.settlement) + body, { crumbs: `<button class="crumb-link" id="back">← ${ticketSources[state.ticketTrail?.view] || 'Заявки'}</button><span aria-hidden="true">/</span><span class="ticket-crumb-title">№${t.id} · ${esc(t.title)}</span>`, badges, lead });
   document.querySelectorAll('[data-claim-ticket]').forEach(btn => {
     btn.onclick = () => claimTicket(Number(btn.dataset.claimTicket));
   });
+  bindIntake(t);
   renderEstimate(t, estimates, staff);
   renderAcceptance(t, staff);
   renderOperations();
   renderTicketActions(t, estimates, canStatus);
   const descriptionPanel = document.querySelector('.description').parentElement;
   const ticketFiles = state.current.attachments || [];
-  descriptionPanel.insertAdjacentHTML('beforeend', `<div class="description-files">${ticketFiles.map(attachmentLink).join('')}</div>${canReply ? `<label class="upload-label">${icon('paperclip', 15)}Прикрепить файлы к описанию<input id="description-files" type="file" multiple accept="${ALLOWED_FILES.join(',')}"></label><small class="muted description-file-hint">Можно выбрать или перетащить файлы; скриншот — вставить через Ctrl + V.</small>` : ''}`);
+  descriptionPanel.insertAdjacentHTML('beforeend', `<div class="description-files">${ticketFiles.map(attachmentLink).join('')}</div>${canReply ? `<label class="upload-label">${icon('paperclip', 15)}Прикрепить файлы к описанию<input id="description-files" type="file" multiple accept="${ALLOWED_FILES.join(',')}"></label><small class="muted description-file-hint">Выберите файл на устройстве.<span class="paste-tip"> Можно перетащить файл или вставить скриншот через Ctrl + V.</span></small>` : ''}`);
   if (canReply) {
     const addDescriptionFiles = async files => {
       const input = document.querySelector('#description-files'); input.disabled = true;
@@ -2155,8 +2775,20 @@ function renderDetail() {
   }
   const duplicates = dispatcher && t.status !== 'closed' ? state.tickets.filter(x => x.id !== t.id && x.status !== 'closed' && (x.customer_id === t.customer_id || (t.organization_id && x.organization_id === t.organization_id))) : [];
   if (duplicates.length) {
-    document.querySelector('.detail-grid>div:last-child').insertAdjacentHTML('beforeend', `<section class="panel content"><h2>Это дубль?</h2><p class="muted">Переписка, файлы и заметки перейдут в выбранную заявку, эта закроется. Клиент получит уведомление.</p><form class="form" id="merge-form"><label>Объединить с заявкой<select class="field" name="target" required><option value="">Выберите заявку</option>${duplicates.map(x => `<option value="${x.id}">№${x.id} · ${esc(x.title)}</option>`).join('')}</select></label><button class="button">Объединить</button></form></section>`);
-    document.querySelector('#merge-form').onsubmit = async e => {
+    document.querySelector('.detail-grid>div:last-child').insertAdjacentHTML('beforeend', `<section class="panel content"><h2>Это дубль?</h2><p class="muted">Переписка, файлы и заметки перейдут в выбранную заявку, эта закроется. Клиент получит уведомление.</p><form class="form" id="merge-form"><label>Объединить с заявкой<select class="field" name="target" required><option value="">Выберите заявку</option>${duplicates.map(x => `<option value="${x.id}">№${x.id} · ${esc(x.title)}</option>`).join('')}</select></label><small class="muted" id="merge-preview" hidden></small><button class="button" disabled>Объединить</button></form></section>`);
+    const merge = document.querySelector('#merge-form');
+    merge.elements.target.onchange = () => {
+      const field = merge.elements.target;
+      const button = merge.querySelector('button');
+      const preview = merge.querySelector('#merge-preview');
+      preview.hidden = !field.value;
+      preview.textContent = field.selectedOptions[0].textContent;
+      button.disabled = !field.value;
+      delete button.dataset.confirm;
+      button.classList.remove('primary');
+      button.textContent = 'Объединить';
+    };
+    merge.onsubmit = async e => {
       e.preventDefault(); const button = e.target.querySelector('button'); const target = Number(e.target.elements.target.value);
       if (button.dataset.confirm !== '1') { button.dataset.confirm = '1'; button.textContent = `Подтвердить: перенести в №${target}`; button.classList.add('primary'); return; }
       button.disabled = true;
@@ -2166,7 +2798,12 @@ function renderDetail() {
   }
   if(staff&&t.can_write!==false&&state.teamWorkspace?.my_permissions.includes('tasks')){document.querySelector('.detail-grid>div:last-child').insertAdjacentHTML('beforeend',`<section class="panel content"><h2>Работа по заявке</h2><button class="button" id="ticket-create-task">Создать связанную задачу</button></section>`);document.querySelector('#ticket-create-task').onclick=()=>TasksUI.quickCreate({title:t.title,description:t.description.slice(0,5000),customer_id:t.customer_id,customer_name:t.customer_name,ticket_id:t.id,owner_id:state.user.id});}
   document.querySelector('#linked-chat')?.addEventListener('click', () => openChat(state.current.linked_chat.chat_id));
-  document.querySelector('#back').onclick = () => setView('tickets');
+  bindTicketTools(t);
+  document.querySelector('#back').onclick = () => {
+    const source = state.ticketTrail?.view || 'tickets';
+    if (source === 'dashboard') openDashboard();
+    else setView(source);
+  };
   if (dispatcher) {document.querySelector('#assignee').value = t.assignee_id || '';mountAssigneeFilter(document.querySelector('#assignee'),t.service_type);}
   document.querySelectorAll('[data-detail-tab]').forEach(button => button.onclick = () => { state.detailTab = button.dataset.detailTab; document.querySelectorAll('[data-detail-tab]').forEach(x => { const on = x === button; x.classList.toggle('active', on); x.setAttribute('aria-selected', String(on)); }); document.querySelectorAll('.tab-pane').forEach(pane => pane.hidden = pane.dataset.pane !== state.detailTab); });
   const box = document.querySelector('.tab-pane[data-pane="messages"] .messages');
@@ -2197,7 +2834,7 @@ function renderTicketActions(t, estimates, canStatus) {
     if (canStatus) actions = button('working', 'Начать работу', true);
   } else if (active) {
     hint = t.pending_hour_request ? 'Дождитесь согласования дополнительных часов. После этого можно передать результат на проверку.' : 'Работа выполнена? Внесите фактическое время, затем отправьте результат на проверку. Заказчик примет работу и закроет заявку.';
-    if (assigned) actions += '<button type="button" class="button" id="go-to-time">Внести фактическое время</button>';
+    if (assigned && t.approved_minutes) actions += '<button type="button" class="button" id="go-to-time">Внести фактическое время</button>';
     if (canStatus) {
       if (approved && !t.pending_hour_request) actions += button('done', 'Отправить на проверку', true);
       actions += t.status === 'waiting' ? button('working', 'Продолжить работу') : button('waiting', 'Ждать ответа заказчика');
@@ -2207,8 +2844,13 @@ function renderTicketActions(t, estimates, canStatus) {
     if (canStatus) actions = button('working', 'Продолжить доработку');
   }
   if (!canStatus && !assigned) hint += ' Статусом и фактическим временем управляет ответственный сотрудник.';
-  document.querySelector('.ticket-progress')?.insertAdjacentHTML('beforeend', `<div class="form"><p class="muted">Этапы меняются по мере выполнения действий: оценка → согласование → работа → приёмка.</p><p>${hint}</p>${actions ? `<div class="row" style="flex-wrap:wrap;gap:8px">${actions}</div>` : ''}</div>`);
+  document.querySelector('.ticket-progress')?.insertAdjacentHTML('beforeend', `<div class="form"><p>${hint}</p>${actions ? `<div class="row" style="flex-wrap:wrap;gap:8px">${actions}</div>` : ''}</div>`);
   const focusTime = () => {
+    if (state.view==='ticket-chat') {
+      const entry=document.querySelector('#space-work');
+      if (!entry) return showInboxPane('approvals');
+      entry.open=true;
+    }
     document.querySelector('#actual-work')?.scrollIntoView({ block: 'start', behavior: reduceMotion() ? 'auto' : 'smooth' });
     document.querySelector('#time-entry-form [name="hours"]')?.focus({ preventScroll: true });
   };
@@ -2224,7 +2866,8 @@ function renderTicketActions(t, estimates, canStatus) {
     try {
       await api(`/tickets/${t.id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
       toast(status === 'done' ? 'Результат отправлен заказчику на проверку' : `Статус изменён: ${statusNames[status]}`);
-      await refresh(); await openTicket(t.id);
+      document.querySelector('.chat-context-dialog')?.close();
+      await reloadAfterDecision(t.id);
     } catch (error) { showError(error); button.disabled = false; }
   });
 }
@@ -2236,7 +2879,7 @@ function foldTicketContext(){
     const body=document.createElement('div');body.className='ticket-context-body';title.remove();
     while(panel.firstChild)body.append(panel.firstChild);
     details.append(summary,body);panel.append(details);
-    if(title.textContent==='Фактические трудозатраты'&&state.user.role!=='customer'&&state.current.ticket.assignee_id===state.user.id)details.open=true;
+    if (details.querySelector('#assignee') && !state.current.ticket.assignee_id && state.current.ticket.status !== 'closed') details.open = true;
   });
 }
 function renderAcceptance(t, staff) {
@@ -2250,7 +2893,7 @@ function renderAcceptance(t, staff) {
   host.insertAdjacentHTML('afterbegin', `<section class="panel content acceptance-panel needs-action"><div class="eyebrow">Ваше действие</div><h2>Работа готова — проверьте результат</h2><p>Если всё в порядке, примите работу, и заявка закроется. Если что-то нужно поправить, верните её с комментарием: команда продолжит работу.</p><div class="row acceptance-actions"><button class="button primary" id="accept-work">${icon('check', 16)}Принять работу</button><button class="button" id="return-work">Вернуть на доработку</button></div><form class="form" id="return-form" hidden><label>Что нужно доработать<textarea name="comment" data-draft="return-${t.id}" required minlength="3" maxlength="3000" placeholder="Например: заказы с сайта не попадают в CRM"></textarea></label><div class="row"><button class="button primary">Вернуть на доработку</button><button type="button" class="button" id="cancel-return">Отмена</button></div></form></section>`);
   bindDrafts(host);
   const send = async (data, message) => {
-    try { await api(`/tickets/${t.id}/acceptance`, { method: 'POST', body: JSON.stringify(data) }); clearDraft(`return-${t.id}`); toast(message); await refresh(); await openTicket(t.id); }
+    try { await api(`/tickets/${t.id}/acceptance`, { method: 'POST', body: JSON.stringify(data) }); clearDraft(`return-${t.id}`); toast(message); await reloadAfterDecision(t.id); }
     catch (error) { showError(error); }
   };
   document.querySelector('#accept-work').onclick = e => { e.currentTarget.disabled = true; send({ action: 'accept' }, 'Работа принята, заявка закрыта'); };
@@ -2270,7 +2913,7 @@ function renderEstimate(ticket, estimates, staff) {
   const legacy = latest && latest.effort_minutes === null && !latest.amount_rub;
   const canCreate = staff && (ticket.assignee_id === state.user.id || isPm) && ticket.status !== 'closed' && (!latest || legacy || ['rejected', 'revision_requested', 'pm_revision_requested'].includes(latest.state));
   const canDecide = !staff && ticket.can_decide && latest?.state === 'pending' && ticket.status !== 'closed';
-  const isPmReview = isPm && latest?.state === 'pending_pm' && ticket.status !== 'closed';
+  const isPmReview = (isPm || ticket.can_review_estimate) && latest?.state === 'pending_pm' && ticket.status !== 'closed';
 
   const history = staff ? estimates.map(e => {
     const perfH = hours(e.performer_effort_minutes || e.effort_minutes || 0);
@@ -2284,7 +2927,7 @@ function renderEstimate(ticket, estimates, staff) {
       <div class="muted">Оценил ${esc(e.author_name)} · ${date(e.created_at)} · на оценку: ${e.assessment_minutes || 0} мин.</div>
       ${e.note ? `<p><strong>Внутренняя заметка:</strong> ${esc(e.note)}</p>` : ''}
       ${e.client_note ? `<p><strong>Пояснение клиенту:</strong> ${esc(e.client_note)}</p>` : ''}
-      ${e.customer_comment ? `<p><strong>Комментарий заказчика:</strong> ${esc(e.customer_comment)}</p>` : ''}
+      ${e.customer_comment ? `<p><strong>${e.state === 'pm_revision_requested' ? 'Комментарий PM' : 'Комментарий заказчика'}:</strong> ${esc(e.customer_comment)}</p>` : ''}
       ${e.proposed_amount_rub ? `<p><strong>Предложение заказчика:</strong> ${e.proposed_amount_rub.toLocaleString('ru-RU')} ₽</p>` : ''}
     </div>`;
   }).join('') : estimates.map(e => `
@@ -2313,7 +2956,7 @@ function renderEstimate(ticket, estimates, staff) {
             <input class="field" type="number" id="pm-hours-input" name="pm_hours" min="0" max="500" step="0.25" value="0">
           </label>
           <label>Сумма клиенту, ₽ (ручная корректировка)
-            <input class="field" type="number" id="pm-custom-amount" name="custom_amount_rub" min="0" step="100" placeholder="Автоматический расчёт">
+            <input class="field" type="number" id="pm-custom-amount" name="custom_amount_rub" min="0" max="100000000" step="1" placeholder="Автоматический расчёт">
           </label>
         </div>
         <p class="muted" id="pm-calc-preview">Итого клиенту: <strong>${Math.round(perfHours * rateRub).toLocaleString('ru-RU')} ₽</strong> (${perfHours} ч × ${rateRub.toLocaleString('ru-RU')} ₽/ч)</p>
@@ -2323,7 +2966,7 @@ function renderEstimate(ticket, estimates, staff) {
           ${latest?.note ? '<button type="button" class="button small" id="pm-copy-note">Скопировать внутреннюю заметку для редактирования</button><p class="muted">Проверьте текст перед отправкой: внутренняя заметка не публикуется автоматически.</p>' : ''}
           <section class="notice" aria-label="Предпросмотр предложения клиенту"><strong>Клиент увидит</strong><p id="pm-client-price"></p><p id="pm-client-note" style="white-space:pre-wrap;overflow-wrap:anywhere"></p></section>
         <div class="row">
-          <button class="button primary" id="pm-send-estimate">Выставить клиенту</button>
+          <button class="button primary" id="pm-send-estimate">Отправить клиенту на согласование</button>
           <button type="button" class="button" id="pm-reject-estimate">Вернуть исполнителю</button>
         </div>
       </form>
@@ -2339,11 +2982,11 @@ function renderEstimate(ticket, estimates, staff) {
     </div>
   ` : '';
 
-  const pendingPmNotice = (staff && !isPm && latest?.state === 'pending_pm') ? `
+  const pendingPmNotice = (staff && !isPmReview && latest?.state === 'pending_pm') ? `
     <div class="notice">Оценка (${hours(latest.performer_effort_minutes || latest.effort_minutes)}) передана на проверку руководителю проектов (PM). Клиент пока её не видит.</div>
   ` : '';
   const pmRevisionNotice = (staff && latest?.state === 'pm_revision_requested') ? `
-    <div class="notice warning">PM запросил пересмотр оценки: ${esc(latest.customer_comment || '')}. Пожалуйста, внесите скорректированную оценку.</div>
+    <div class="notice warning">PM запросил пересмотр оценки: ${esc(latest.customer_comment || '')}. ${canCreate ? 'Внесите скорректированную оценку.' : 'Ожидаем новую оценку исполнителя.'}</div>
   ` : '';
 
   const create = canCreate ? `
@@ -2431,8 +3074,7 @@ function renderEstimate(ticket, estimates, staff) {
     try {
       await api(path, { method: 'POST', body: JSON.stringify(data) });
       if (message) toast(message);
-      await refresh();
-      await openTicket(ticket.id);
+      await reloadAfterDecision(ticket.id);
     } catch (error) {
       showError(error);
     }
@@ -2477,10 +3119,13 @@ function renderEstimate(ticket, estimates, staff) {
   document.querySelector('#pm-reject-estimate')?.addEventListener('click', () => {
     const form = document.querySelector('#pm-reject-form');
     form.hidden = false;
+    document.querySelector('#pm-review-form').hidden = true;
     form.elements.reject_comment.focus();
   });
   document.querySelector('#pm-cancel-reject')?.addEventListener('click', () => {
     document.querySelector('#pm-reject-form').hidden = true;
+    document.querySelector('#pm-review-form').hidden = false;
+    document.querySelector('#pm-reject-estimate').focus();
   });
   document.querySelector('#pm-reject-form')?.addEventListener('submit', e => {
     e.preventDefault();
@@ -2536,7 +3181,96 @@ function renderEstimate(ticket, estimates, staff) {
   });
 }
 
-function renderOperations() {
+function bindHourDecisions(t, submit) {
+  document.querySelectorAll('.pm-hour-decision-form').forEach(form => {
+    const reqId = form.dataset.requestId;
+    const billCheck = form.querySelector('.bill-customer-check');
+    const billFields = form.querySelector('.bill-customer-fields');
+    billCheck?.addEventListener('change', () => {
+      if (billFields) billFields.hidden = !billCheck.checked;
+    });
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const fd = new FormData(form);
+      const appH = Number(fd.get('approved_hours') || 0);
+      const isBilled = billCheck?.checked || false;
+      const customAmt = fd.get('custom_amount_rub');
+      submit(`/tickets/${t.id}/hour-requests/${reqId}/pm-decision`, {
+        action: 'approve',
+        approved_performer_minutes: Math.round(appH * 60),
+        bill_customer: isBilled,
+        customer_minutes: isBilled ? Math.round(appH * 60) : 0,
+        custom_amount_rub: (isBilled && customAmt) ? Number(customAmt) : null,
+        client_explanation: isBilled ? (fd.get('client_explanation') || '') : ''
+      });
+    };
+  });
+
+  document.querySelectorAll('[data-pm-hour-reject]').forEach(btn => {
+    btn.onclick = () => submit(`/tickets/${t.id}/hour-requests/${btn.dataset.pmHourReject}/pm-decision`, { action: 'reject' });
+  });
+
+  document.querySelectorAll('[data-hours-approve],[data-hours-reject]').forEach(button => button.onclick = () => submit(`/tickets/${t.id}/hour-requests/${button.dataset.hoursApprove || button.dataset.hoursReject}/decision`, { action: button.dataset.hoursApprove ? 'approve' : 'reject' }));
+}
+function workEntryForms(t,assigned,remaining) {
+  const logForm = assigned && ['working', 'waiting', 'done'].includes(t.status) && t.approved_minutes ? `<form class="form" id="time-entry-form"><label>Дата работы<input class="field" type="date" name="work_date" value="${new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10)}" max="${new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10)}" required></label><small>Часы поступят администратору на подтверждение для выплаты.</small><div><span>Фактически потрачено</span><div class="duration-inputs"><label>Часы<input class="field" type="number" name="hours" min="0" step="1" max="${Math.floor(remaining / 60)}" placeholder="0" inputmode="numeric"></label><label>Минуты · необязательно<input class="field" type="number" name="minutes" min="0" max="60" step="1" placeholder="0" inputmode="numeric"></label></div><small>Например: 1 час и 30 минут. Пустое поле — 0. 60 минут = 1 час.</small></div><label>Что сделано<textarea name="note" data-draft="work-note-${t.id}" required minlength="3" maxlength="2000" placeholder="Кратко опишите результат работы"></textarea></label><button class="button primary" ${remaining < 1 ? 'disabled data-permanently-disabled="true"' : ''}>Внести время</button>${remaining > 0 ? `<button type="button" class="button" id="fill-remaining">Внести остаток ${hours(remaining)}</button>` : ''}</form>` : '';
+
+  const requestForm = assigned && ['working', 'waiting'].includes(t.status) && t.approved_minutes && !t.pending_hour_request ? `<form class="form" id="hour-request-form"><p class="muted">Запросите часы сверх согласованной оценки и укажите причину. Запрос поступит руководителю проектов (PM) на проверку.</p><label>Дополнительные часы<input class="field" type="number" name="hours" min="0.25" step="0.25" required></label><label>Почему нужны дополнительные часы<textarea name="reason" required minlength="3" maxlength="2000"></textarea></label><button class="button">Запросить согласование</button></form>` : '';
+
+  return {logForm,requestForm};
+}
+function bindWorkEntries(t,remaining) {
+  state.pendingOps ||= {};
+  const submit = async (path, data, key) => {
+    try {
+      await api(path, { method: 'POST', body: JSON.stringify(data) });
+      if (key) delete state.pendingOps[key];
+      if (key === `time-${t.id}`) clearDraft(`work-note-${t.id}`);
+      if (state.view==='ticket-chat') document.querySelector('.chat-context-dialog')?.close();
+      await reloadAfterDecision(t.id);
+    } catch (error) {
+      showError(error);
+      document.querySelector('#time-entry-form button.primary:not([data-permanently-disabled])')?.removeAttribute('disabled');
+      document.querySelector('#hour-request-form button')?.removeAttribute('disabled');
+    }
+  };
+
+  const timeForm = document.querySelector('#time-entry-form');
+  const timeMinutes = () => Number(timeForm.elements.hours.value) * 60 + Number(timeForm.elements.minutes.value);
+  const validateTime = () => {
+    const minutes = timeMinutes();
+    timeForm.elements.hours.setCustomValidity(minutes < 1 ? 'Укажите время: хотя бы 1 минуту.' : minutes > remaining ? `Осталось ${hours(remaining)}. Для превышения лимита согласуйте дополнительные часы.` : '');
+  };
+  timeForm?.addEventListener('input', validateTime);
+  document.querySelector('#fill-remaining')?.addEventListener('click', () => {
+    timeForm.elements.hours.value = String(Math.floor(remaining / 60));
+    timeForm.elements.minutes.value = String(remaining % 60);
+    validateTime();
+    timeForm.elements.note.focus();
+  });
+  document.querySelector('#time-entry-form')?.addEventListener('submit', e => {
+    e.preventDefault();
+    validateTime();
+    if (!e.target.reportValidity()) return;
+    e.target.querySelector('button.primary').disabled = true;
+    const form = new FormData(e.target);
+    const key = `time-${t.id}`;
+    const request_id = state.pendingOps[key] ||= crypto.randomUUID();
+    submit(`/tickets/${t.id}/time-entries`, { minutes: timeMinutes(), note: form.get('note'), work_date: form.get('work_date'), request_id }, key);
+  });
+
+  document.querySelector('#hour-request-form')?.addEventListener('submit', e => {
+    e.preventDefault();
+    e.target.querySelector('button').disabled = true;
+    const form = new FormData(e.target);
+    const key = `hours-${t.id}`;
+    const request_id = state.pendingOps[key] ||= crypto.randomUUID();
+    submit(`/tickets/${t.id}/hour-requests`, { minutes: Math.round(Number(form.get('hours')) * 60), reason: form.get('reason'), request_id }, key);
+  });
+
+  bindHourDecisions(t, submit);
+}
+function renderOperations(approvalsOnly = false) {
   const { ticket: t, time_entries = [], hour_requests = [], attachments = [] } = state.current;
   const staff = state.user.role !== 'customer';
   const assigned = staff && t.assignee_id === state.user.id;
@@ -2567,7 +3301,7 @@ function renderOperations() {
             </div>
             <div class="bill-customer-fields" hidden style="margin-top:8px">
               <label>Сумма заказчику, ₽ (по умолчанию по тарифу)
-                <input class="field" type="number" name="custom_amount_rub" min="0" step="100" placeholder="Автоматический расчёт">
+                <input class="field" type="number" name="custom_amount_rub" min="0" max="100000000" step="1" placeholder="Автоматический расчёт">
               </label>
               <label>Пояснение для заказчика
                 <textarea name="client_explanation" maxlength="3000" placeholder="Пояснение к дополнительной стоимости">${esc(r.reason)}</textarea>
@@ -2597,12 +3331,21 @@ function renderOperations() {
     </div>
   `).join('') : '';
 
+  if (approvalsOnly) {
+    const html = staff ? requests : customerRequests;
+    if (html) document.querySelector('.hub-approval > div').insertAdjacentHTML('beforeend',
+      `<section class="panel content"><h2>Дополнительные работы</h2>${html}</section>`);
+    bindHourDecisions(t, async (path, data) => {
+      try {
+        await api(path,{method:'POST',body:JSON.stringify(data)});
+        await reloadAfterDecision(t.id);
+      } catch (error) { showError(error); }
+    });
+    return;
+  }
   const entries = staff ? time_entries.map(w => `<div class="time-entry"><div class="row"><strong>${hours(w.minutes)}</strong><small>${esc(w.work_date || w.created_at.slice(0, 10))}</small></div><p>${esc(w.note)}</p><small>${esc(w.author_name)}</small></div>`).join('') : '';
 
-  const logForm = assigned && ['working', 'waiting', 'done'].includes(t.status) && t.approved_minutes ? `<form class="form" id="time-entry-form"><label>Дата работы<input class="field" type="date" name="work_date" value="${new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10)}" max="${new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10)}" required></label><small>Часы поступят администратору на подтверждение для выплаты.</small><div><span>Фактически потрачено</span><div class="duration-inputs"><label>Часы<input class="field" type="number" name="hours" min="0" step="1" max="${Math.floor(remaining / 60)}" placeholder="0" inputmode="numeric"></label><label>Минуты · необязательно<input class="field" type="number" name="minutes" min="0" max="60" step="1" placeholder="0" inputmode="numeric"></label></div><small>Например: 1 час и 30 минут. Пустое поле — 0. 60 минут = 1 час.</small></div><label>Что сделано<textarea name="note" data-draft="work-note-${t.id}" required minlength="3" maxlength="2000" placeholder="Кратко опишите результат работы"></textarea></label><button class="button primary" ${remaining < 1 ? 'disabled data-permanently-disabled="true"' : ''}>Внести время</button>${remaining > 0 ? `<button type="button" class="button" id="fill-remaining">Внести остаток ${hours(remaining)}</button>` : ''}</form>` : '';
-
-  const requestForm = assigned && ['working', 'waiting'].includes(t.status) && t.approved_minutes && !t.pending_hour_request ? `<form class="form" id="hour-request-form"><p class="muted">Запросите часы сверх согласованной оценки и укажите причину. Запрос поступит руководителю проектов (PM) на проверку.</p><label>Дополнительные часы<input class="field" type="number" name="hours" min="0.25" step="0.25" required></label><label>Почему нужны дополнительные часы<textarea name="reason" required minlength="3" maxlength="2000"></textarea></label><button class="button">Запросить согласование</button></form>` : '';
-
+  const {logForm,requestForm}=workEntryForms(t,assigned,remaining);
   const deadlineForm = staff && (state.user.role === 'admin' || state.user.is_manager) ? `<form class="deadline-form" id="deadline-form"><label>Установить срок выполнения<input class="field" type="datetime-local" name="due_at" value="${t.delivery_due_at ? new Date(t.delivery_due_at).toLocaleString('sv-SE').replace(' ', 'T').slice(0, 16) : ''}"></label><button class="button">Сохранить срок</button></form>` : '';
 
   document.querySelector('.detail-grid>div:last-child').insertAdjacentHTML('afterbegin', `<section class="panel content operations-panel"><h2>Сроки SLA</h2>${slaCard(t)}${deadlineForm}</section>`);
@@ -2627,9 +3370,12 @@ function renderOperations() {
 
   const serviceSection = staff ? `<section class="panel content operations-panel"><div class="row contractor-time-header"><h2>Трудозатраты подрядчика</h2>${t.can_write !== false ? `<button class="button small" type="button" id="open-service-form">${icon('clock', 14)}Учесть созвон или переписку</button>` : ''}</div><div class="hours-summary contractor-time-summary"><div><small>Фактическая работа</small><strong>${hours(t.actual_minutes || 0)}</strong></div><div><small>Оценки и переоценки</small><strong>${hours(t.assessment_minutes || 0)}</strong></div><div><small>Сопровождение</small><strong>${hours(serviceMins)}</strong></div><div><small>Всего к учёту подрядчику</small><strong>${hours(t.contractor_total_minutes || 0)}</strong></div></div><p class="muted">Всего — фактически внесённая работа, время всех версий оценки (включая отклонённые и пересмотренные), учтённые созвоны и переписка. Время уточнений нужно внести вручную и привязать к этой заявке.</p>${serviceTotal}<p class="muted">Подробности записей видны только команде. Заказчик видит стоимость работ и сопровождения.</p>${t.can_write !== false ? serviceForm(serviceTarget, serviceEntries) : ''}${serviceList}</section>` : '';
 
-  const financeHtml = `<div class="hours-finance"><span>Ставка: <strong>${rateRub.toLocaleString('ru-RU')} ₽/ч</strong></span><span style="margin: 0 10px; color: var(--line)">|</span><span>Стоимость: <strong>${costRub.toLocaleString('ru-RU')} ₽</strong></span>${actBadge}</div>`;
+  const canIssueAct = billingOn() && staff && canManageFinance() && !t.act_invoice && !t.act_invoice_id
+    && ['done', 'closed'].includes(t.status) && t.approved_minutes > 0;
+  const issueAct = canIssueAct ? '<button type="button" class="button small" id="ticket-create-act">Сформировать акт</button>' : '';
+  const financeHtml = `<div class="hours-finance"><span>Ставка: <strong>${rateRub.toLocaleString('ru-RU')} ₽/ч</strong></span><span style="margin: 0 10px; color: var(--line)">|</span><span>Стоимость: <strong>${costRub.toLocaleString('ru-RU')} ₽</strong></span>${actBadge}${issueAct}</div>`;
 
-  const staffWorkSection = staff ? `<section class="panel content operations-panel" id="actual-work"><h2>Фактические трудозатраты</h2><p class="muted">Вносите время, которое действительно потратили на выполнение. После записи передайте готовый результат заказчику на проверку.</p><div class="hours-summary"><div><small>Согласовано</small><strong>${hours(t.approved_minutes || 0)}</strong></div><div><small>Выполнено</small><strong>${hours(t.actual_minutes || 0)}</strong></div><div><small>Осталось</small><strong>${hours(remaining)}</strong></div></div><div class="work-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="Использовано согласованных часов"><span style="width:${progress}%"></span></div>${billingOn() ? financeHtml : ''}${logForm}${entries ? `<h3>Записи времени</h3>${entries}` : '<p class="muted">Фактическое время пока не внесено.</p>'}${requests ? `<h3>Дополнительные часы</h3>${requests}` : ''}${requestForm}</section>` : '';
+  const staffWorkSection = staff ? `<section class="panel content operations-panel" id="actual-work"><h2>${t.settlement?'Журнал времени по заявке':'Фактические трудозатраты'}</h2><p class="muted">Вносите время, которое действительно потратили на выполнение. После записи передайте готовый результат заказчику на проверку.</p><div class="hours-summary"><div><small>Согласовано</small><strong>${hours(t.approved_minutes || 0)}</strong></div><div><small>Выполнено</small><strong>${hours(t.actual_minutes || 0)}</strong></div><div><small>Осталось</small><strong>${hours(remaining)}</strong></div></div><div class="work-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="Использовано согласованных часов"><span style="width:${progress}%"></span></div>${billingOn() ? financeHtml : ''}${logForm}${entries ? `<h3>Записи времени</h3>${entries}` : '<p class="muted">Фактическое время пока не внесено.</p>'}${requests ? `<h3>Дополнительные часы</h3>${requests}` : ''}${requestForm}</section>` : '';
 
   const customerRequestsSection = (!staff && customerRequests) ? `
     <section class="panel content operations-panel">
@@ -2642,89 +3388,20 @@ function renderOperations() {
   const filesSection = `<section class="panel content operations-panel"><h2>Файлы</h2>${attachments.map(a => `<a class="attachment-link" href="/api/attachments/${a.id}"><span>${icon('paperclip', 14)} ${esc(a.filename)}</span><small>${Math.ceil(a.size / 1024)} КБ</small></a>`).join('') || '<p class="muted">Файлов пока нет.</p>'}${t.status !== 'closed' && !viewer ? '<label class="upload-label">Прикрепить файл<input id="ticket-file" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.doc,.docx,.xls,.xlsx,.csv,.zip"></label>' : ''}</section>`;
 
   document.querySelector('.detail-grid>div:first-child').insertAdjacentHTML('beforeend', `${staffWorkSection}${customerRequestsSection}${serviceSection}${clientService}${filesSection}`);
+  document.querySelector('#ticket-create-act')?.addEventListener('click', () => {
+    const key = t.organization_id ? `org:${t.organization_id}` : `user:${t.customer_id}`;
+    state.billingTab = 'docs';
+    state.billingSearch = state.billingClientFilter = '';
+    state.billingFilter = 'act';
+    openBilling({ key, ticketId: t.id });
+  });
 
   const actualWork = document.querySelector('#actual-work');
   const conversation = document.querySelector('.detail-grid .conversation');
   if (actualWork && conversation) conversation.before(actualWork);
   if (actualWork) bindDrafts(actualWork);
 
-  state.pendingOps ||= {};
-  const submit = async (path, data, key) => {
-    try {
-      await api(path, { method: 'POST', body: JSON.stringify(data) });
-      if (key) delete state.pendingOps[key];
-      if (key === `time-${t.id}`) clearDraft(`work-note-${t.id}`);
-      await refresh();
-      await openTicket(t.id);
-    } catch (error) {
-      showError(error);
-      document.querySelector('#time-entry-form button.primary:not([data-permanently-disabled])')?.removeAttribute('disabled');
-      document.querySelector('#hour-request-form button')?.removeAttribute('disabled');
-    }
-  };
-
-  const timeForm = document.querySelector('#time-entry-form');
-  const timeMinutes = () => Number(timeForm.elements.hours.value) * 60 + Number(timeForm.elements.minutes.value);
-  const validateTime = () => {
-    const minutes = timeMinutes();
-    timeForm.elements.hours.setCustomValidity(minutes < 1 ? 'Укажите время: хотя бы 1 минуту.' : minutes > remaining ? `Осталось ${hours(remaining)}. Для превышения лимита согласуйте дополнительные часы.` : '');
-  };
-  timeForm?.addEventListener('input', validateTime);
-  document.querySelector('#fill-remaining')?.addEventListener('click', () => {
-    timeForm.elements.hours.value = String(Math.floor(remaining / 60));
-    timeForm.elements.minutes.value = String(remaining % 60);
-    validateTime();
-    timeForm.elements.note.focus();
-  });
-  document.querySelector('#time-entry-form')?.addEventListener('submit', e => {
-    e.preventDefault();
-    validateTime();
-    if (!e.target.reportValidity()) return;
-    e.target.querySelector('button').disabled = true;
-    const form = new FormData(e.target);
-    const key = `time-${t.id}`;
-    const request_id = state.pendingOps[key] ||= crypto.randomUUID();
-    submit(`/tickets/${t.id}/time-entries`, { minutes: timeMinutes(), note: form.get('note'), work_date: form.get('work_date'), request_id }, key);
-  });
-
-  document.querySelector('#hour-request-form')?.addEventListener('submit', e => {
-    e.preventDefault();
-    e.target.querySelector('button').disabled = true;
-    const form = new FormData(e.target);
-    const key = `hours-${t.id}`;
-    const request_id = state.pendingOps[key] ||= crypto.randomUUID();
-    submit(`/tickets/${t.id}/hour-requests`, { minutes: Math.round(Number(form.get('hours')) * 60), reason: form.get('reason'), request_id }, key);
-  });
-
-  document.querySelectorAll('.pm-hour-decision-form').forEach(form => {
-    const reqId = form.dataset.requestId;
-    const billCheck = form.querySelector('.bill-customer-check');
-    const billFields = form.querySelector('.bill-customer-fields');
-    billCheck?.addEventListener('change', () => {
-      if (billFields) billFields.hidden = !billCheck.checked;
-    });
-    form.onsubmit = async e => {
-      e.preventDefault();
-      const fd = new FormData(form);
-      const appH = Number(fd.get('approved_hours') || 0);
-      const isBilled = billCheck?.checked || false;
-      const customAmt = fd.get('custom_amount_rub');
-      submit(`/tickets/${t.id}/hour-requests/${reqId}/pm-decision`, {
-        action: 'approve',
-        approved_performer_minutes: Math.round(appH * 60),
-        bill_customer: isBilled,
-        customer_minutes: isBilled ? Math.round(appH * 60) : 0,
-        custom_amount_rub: (isBilled && customAmt) ? Number(customAmt) : null,
-        client_explanation: isBilled ? (fd.get('client_explanation') || '') : ''
-      });
-    };
-  });
-
-  document.querySelectorAll('[data-pm-hour-reject]').forEach(btn => {
-    btn.onclick = () => submit(`/tickets/${t.id}/hour-requests/${btn.dataset.pmHourReject}/pm-decision`, { action: 'reject' });
-  });
-
-  document.querySelectorAll('[data-hours-approve],[data-hours-reject]').forEach(button => button.onclick = () => submit(`/tickets/${t.id}/hour-requests/${button.dataset.hoursApprove || button.dataset.hoursReject}/decision`, { action: button.dataset.hoursApprove ? 'approve' : 'reject' }));
+  bindWorkEntries(t,remaining);
   document.querySelector('#ticket-file')?.addEventListener('change', async e => {
     try {
       for (const file of e.target.files) await upload(`/tickets/${t.id}/attachments`, file);
@@ -2822,37 +3499,392 @@ function bindServiceForm(target) {
   };
   bindServiceDelete(target.reload);
 }
-function chatUnreadCount(id) { return state.notifications.filter(n => n.target === 'chat' && !n.read_at && n.chat_id === id).length; }
-function inboxTickets() {
-  return [...state.tickets].sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')) || b.id - a.id);
+const inboxViews = ['chats', 'chat', 'ticket-chat', 'task-chat'];
+const approvalDelay = 48 * 3600000;
+const attentionTabs = ['respond','awaiting','stalled'];
+const attentionAge = iso => {
+  const min = Math.max(0, Math.floor((Date.now()-Date.parse(iso))/60000));
+  return min>=1440 ? Math.floor(min/1440)+' д '+Math.floor(min%1440/60)+' ч' : min>=60 ? Math.floor(min/60)+' ч '+min%60+' мин' : min+' мин';
+};
+function attentionSections(rows,staff) {
+  const respond=[], awaiting=[], approvals=[];
+  const labels={pm_estimate:'Проверка оценки',estimate:'Оценка',pm_hours:'Проверка доп. часов',hours:'Дополнительные работы',acceptance:'Приёмка',revision:'Доработка оценки',task_review:'Проверка задачи'};
+  for (const r of rows) {
+    const {reply, approvals:pending=[]}=r.item.attention||{};
+    const owner=staff ? r.item.assignee_name||'Не назначен' : 'Поддержка';
+    if (reply) {
+      const ours=(reply.owner==='team')===staff;
+      const label=ours ? staff ? owner : r.item.can_write===false?'Представитель компании':'Ваш ответ' : staff?'Клиент':'Поддержка';
+      (ours?respond:awaiting).push({...r,since:reply.since,reminders:reply.reminders,reason:label+(reply.from_creation?' · С создания заявки':''),queue:ours?'respond':'awaiting'});
+    }
+    const checks=r.type==='task' && r.action?[r.action]:pending;
+    for (const a of checks) {
+      const who=a.owner==='customer'?(staff?'Клиент':r.item.can_decide?'Вы':'Представитель компании'):a.owner==='pm'?'PM':a.owner==='executor'?owner:'Вы';
+      approvals.push({...r,since:a.since,reminders:a.reminders,reason:labels[a.kind]+' · '+who,queue:'approvals',late:Date.now()-Date.parse(a.since)>=approvalDelay});
+    }
+  }
+  for (const list of [respond,awaiting,approvals]) list.sort((a,b)=>Date.parse(a.since)-Date.parse(b.since));
+  return {
+    respond:[staff?'Нам ответить':'Нужен ответ',respond],
+    awaiting:[staff?'Ждём клиента':'Ждём команду',awaiting],
+    stalled:['Зависли',approvals.filter(r=>r.late)],
+    approvals:['Согласования',approvals]
+  };
 }
-function paintInboxUnread() {
-  document.querySelectorAll('[data-ticket-chat], [data-chat]').forEach(el => {
-    const tickets = el.hasAttribute('data-ticket-chat');
-    const id = Number(tickets ? el.dataset.ticketChat : el.dataset.chat);
-    const unread = state.notifications.filter(n => n.target === (tickets ? 'ticket' : 'chat') && !n.read_at && (tickets ? n.ticket_id : n.chat_id) === id).length;
-    const meta = el.querySelector('.chat-item-meta');
-    if (!meta) return;
-    meta.querySelector('.unread-count')?.remove();
-    if (unread) meta.insertAdjacentHTML('beforeend', `<span class="unread-count" aria-label="${unread} непрочитанных">${unread}</span>`);
+function reminderInfo(step) {
+  const log=step?.reminders;
+  return log?`<small class="reminder-log">${icon('bell',12)} Напоминаний · ${log.count} · Последнее ${date(log.last_sent_at)}</small>`:'';
+}
+function reminderSchedule() {
+  const policy=state.reminderPolicy;
+  if (!policy || state.user.role==='customer') return '';
+  const describe=p=>p.max<=0 || p.first_hours<0?'отключены':`через ${p.first_hours} ч, затем каждые ${Math.max(1,p.repeat_hours)} ч, максимум ${p.max}`;
+  return `<details class="reminder-policy"><summary>Автонапоминания · ${!policy.enabled?'отключены':policy.inbox_only?'в кабинете':'включены'}</summary>
+    <p>Команде — ${describe(policy.staff)}. Клиенту — ${describe(policy.customer)}.</p>
+    <p>Проверка каждые 10 минут. Без личного расписания отправляем с ${policy.hours[0]}:00 до ${policy.hours[1]}:00 (UTC${policy.utc>=0?'+':''}${policy.utc}). Время ожидания считается круглосуточно.</p>
+    <p>Если ответ не нужен, снимите ожидание в ветке. Это остановит напоминания об ответе. Согласования отслеживаются отдельно.</p></details>`;
+}
+function attentionBar(sections) {
+  return `<div class="attention-bar" role="group" aria-label="Контроль ответов и согласований">${attentionTabs.map(id=>{
+    const [label,rows]=sections[id];
+    return `<button data-inbox-section="${id}" aria-pressed="${state.inboxSection===id}" class="attention-${id}">
+      <strong>${rows.length}</strong><span>${label}</span><small>${id==='stalled'?'Согласования от 48 ч':rows.length?'До '+attentionAge(rows[0].since):'Нет ожиданий'}</small></button>`;
+  }).join('')}</div>`;
+}
+function showAttentionOverview() {
+  const host=document.querySelector('.attention-overview');
+  if (!host) return;
+  const {sections}=inboxData();
+  const current=state.inboxSection;
+  const ids=[...attentionTabs,'approvals'].includes(current)?[current]:['respond','awaiting','approvals'];
+  const top=host.scrollTop;
+  const entries=[];
+  host.innerHTML=ids.map(id=>{
+    const [name,list]=sections[id];
+    return `<section class="attention-block attention-${id}"><h2>${name} · ${list.length}</h2>
+      ${list.length?list.map(r=>{
+        const i=entries.push(r)-1;
+        const client=r.item.customer_company||r.item.customer_name||'Команда';
+        return `<button class="attention-row" data-attention-index="${i}">
+          <span><small>${esc(client)} · ${esc(r.reason)}</small>
+          <strong>${r.type==='chat'?'Общий чат':esc(r.title)}</strong>${reminderInfo(r)}
+          ${r.item.last_message && r.queue!=='approvals'?`<span>${esc(r.preview)}</span>`:''}</span>
+          <time title="${esc(date(r.since))}" class="${r.late?'attention-late':''}">${r.late?'Зависло · ':''}${attentionAge(r.since)}</time></button>`;
+      }).join(''):'<p class="muted">Нет ожидающих</p>'}</section>`;
+  }).join('');
+  host.scrollTop=top;
+  host.querySelectorAll('[data-attention-index]').forEach(btn=>btn.onclick=()=>{
+    const r=entries[btn.dataset.attentionIndex];
+    if (r.type==='chat') return openChat(r.id);
+    if (r.type==='task') return openTaskChat(r.id);
+    openTicketChat(r.id,r.queue==='approvals'?'approvals':'messages');
   });
 }
-function chatListPanel(activeId) {
-  const tickets = state.inboxSection === 'tickets';
-  const records = tickets ? inboxTickets() : state.chats;
-  const search = tickets ? state.ticketChatSearch : state.chatSearch;
-  const sectionButton = (id, label, count) => `<button type="button" class="${state.inboxSection === id ? 'active' : ''}" data-inbox-section="${id}" aria-pressed="${state.inboxSection === id}">${label}<span>${count}</span></button>`;
-  const startChat = !tickets && isDispatcher() ? `<details class="start-company-chat"><summary class="button">${icon('chat', 16)} Начать общий чат</summary><form id="start-company-chat" class="form"><label>Компания<select class="field" name="organization_id" required><option value="">Выберите компанию</option>${(state.organizations || []).map(org => `<option value="${org.id}">${esc(org.name)}</option>`).join('')}</select></label><small class="muted">Если диалог уже есть, откроется существующая переписка.</small><p role="alert" id="start-chat-error" hidden></p><button class="button primary" ${(state.organizations || []).length ? '' : 'disabled'}>Открыть чат</button>${(state.organizations || []).length ? '' : '<small class="muted">Сначала добавьте компанию в разделе «Компании».</small>'}</form></details>` : '';
-  const items = records.map(c => {
-    const unread = tickets ? state.notifications.filter(n => n.target === 'ticket' && !n.read_at && n.ticket_id === c.id).length : chatUnreadCount(c.id);
-    const title = tickets ? `№${c.id} · ${c.title}` : c.customer_name;
-    const preview = tickets ? [c.customer_company || c.customer_name, statusNames[c.status]].filter(Boolean).join(' · ') : c.last_message || 'Диалог пока пуст';
-    const active = c.id === activeId;
-    return `<button class="chat-item ${active ? 'active' : ''}" ${tickets ? 'data-ticket-chat' : 'data-chat'}="${c.id}" ${active ? 'aria-current="true"' : ''}><span class="chat-logo" aria-hidden="true">${tickets ? icon('ticket', 18) : initials(c.customer_name)}</span><span class="chat-item-text"><strong>${esc(title)}</strong><small>${esc(preview)}</small></span><span class="chat-item-meta">${date(c.updated_at)}${unread ? `<span class="unread-count" aria-label="${unread} непрочитанных">${unread}</span>` : ''}</span></button>`;
+function paintReplyControl() {
+  const head=document.querySelector('.inbox-thread-head');
+  if (!head || !['chat','ticket-chat'].includes(state.view)) return;
+  const ticket=state.view==='ticket-chat';
+  const record=ticket?state.current.ticket:state.currentChat.chat;
+  const item=(ticket?state.tickets:state.chats).find(x=>x.id===record.id);
+  const a=item?.attention;
+  const staff=state.user.role!=='customer';
+  const canEdit=staff && record.can_write!==false && a?.token;
+  let strip=document.querySelector('.reply-control');
+  if (!a?.reply && !canEdit) {strip?.remove();return;}
+  if (!strip) {
+    strip=document.createElement('div');
+    strip.className='reply-control';
+    head.after(strip);
+  }
+  const ours=a.reply && (a.reply.owner==='team')===staff;
+  const label=ours?(staff?'Нам ответить':'Нужен ответ'):staff?'Ждём клиента':'Ждём команду';
+  strip.innerHTML=`<span>${a.reply?label+' · '+attentionAge(a.reply.since)+(a.reply.from_creation?' с создания заявки':''):'Ответ не требуется'}</span>
+     ${reminderInfo(a.reply)}${canEdit?`<button type="button">${a.reply?'Ответ не нужен':'Вернуть в очередь'}</button>`:''}`;
+  if (canEdit) strip.querySelector('button').onclick=async e=>{
+    e.currentTarget.disabled=true;
+    try {
+      await api(`/communication-replies/${ticket?'ticket':'chat'}/${item.id}`,{method:'PATCH',body:JSON.stringify({token:a.token,resolved:!!a.reply})});
+    } catch (error) {showError(error);}
+    finally {if (state.user) updateInboxSoon();}
+  };
+}
+function inboxData() {
+  const staff = state.user.role !== 'customer';
+  const events = notificationGroups(state.notifications, staff ? state.teamWorkspace?.events || [] : [], state.tickets, state.chats);
+  const groups = new Map(events.map(g => [g.key, g]));
+  const actions = new Map();
+  for (const action of staff ? state.decisions || [] : state.waiting || []) {
+    if (['estimate','hours','acceptance','pm_estimate','pm_hours','revision','task_review'].includes(action.kind))
+      actions.set(action.task_id ? 'task-' + action.task_id : 'ticket-' + action.ticket_id, action);
+  }
+  const rows = [];
+  function add(type, item, title, preview, info) {
+    const key = type + '-' + item.id;
+    const group = groups.get(key);
+    const action = actions.get(key);
+    const stamp = [group?.latest, item.updated_at, item.last_note_at, action?.since].filter(Boolean).sort().pop();
+    rows.push({key, item, type, id:item.id, title, preview, info, group, action, stamp, unread:group?.unread || 0,
+      note:item.last_note_at, mention:group?.events.some(e => !e.read_at && e.kind === 'mention')});
+  }
+  state.chats.forEach(c => add('chat', c, c.customer_name, c.last_message || 'Диалог пока пуст', 'Общий чат'));
+  state.tickets.forEach(t => add('ticket', t, `№${t.id} · ${t.title}`, t.last_message || statusNames[t.status],
+    staff ? t.customer_company || t.customer_name : statusNames[t.status]));
+  if (staff) (state.teamWorkspace?.tasks || []).forEach(t => add('task', t, `Задача №${t.id} · ${t.title}`, t.customer_name || 'Команда', 'Обсуждение задачи'));
+  const sections = {
+    all: ['Клиенты', rows], general: ['Общие', rows.filter(r => r.type === 'chat')],
+    tickets: ['Заявки', rows.filter(r => r.type === 'ticket')],
+    ...(staff ? {team:['Команда', rows.filter(r => r.type !== 'chat')],mentions:['Упоминания',rows.filter(r=>r.mention)]} : {}),
+    ...attentionSections(rows,staff), events:['Уведомления', rows.filter(r => r.group)]
+  };
+  return {sections,groups};
+}
+function inboxEvents(group) {
+  if (!group) return '';
+  return `<details class="hub-events" ${state.inboxSection === 'events' ? 'open' : ''}>
+    <summary>Уведомления · ${group.events.length}</summary><div>${group.events.map(e =>
+      `<article><small>${date(e.created_at)} · ${esc(e.label)}</small><p>${esc(e.text)}</p></article>`).join('')}</div></details>`;
+}
+function clientSpaces(rows) {
+  const groups = new Map();
+  const orgByUser = new Map();
+  for (const {item} of rows) if (item.customer_id && item.organization_id) orgByUser.set(item.customer_id,item.organization_id);
+  for (const r of rows) {
+    const t = r.item;
+    const org = t.organization_id || (r.type === 'task' && orgByUser.get(t.customer_id));
+    const key = org ? 'org-'+org : t.customer_id ? 'user-'+t.customer_id : 'team';
+    if (!groups.has(key)) groups.set(key,{key,org,rows:[],name:'Команда'});
+    const g = groups.get(key);
+    if (!g.rows.length || r.type !== 'task') g.name = t.customer_company || t.customer_name || g.name;
+    g.rows.push(r);
+  }
+  return [...groups.values()];
+}
+function spaceList(groups, active, renderRow) {
+  const selected = groups.find(g=>g.rows.some(r=>r.key===active)) || groups.find(g=>g.key===state.spaceKey) || groups[0];
+  if (active) state.spacesCollapsed=false;
+  state.spaceKey = selected?.key;
+  return groups.map(g=>{
+    const current = selected === g;
+    const unread = g.rows.reduce((n,r)=>n+r.unread,0);
+    const decisions = g.rows.filter(r=>r.action).length;
+    const chats = g.rows.filter(r=>r.type==='chat');
+    const tasks = g.rows.filter(r=>r.type==='task');
+    const tickets = g.rows.filter(r=>r.type==='ticket');
+    const open = tickets.filter(r=>r.item.status!=='closed');
+    const archive = tickets.filter(r=>r.item.status==='closed');
+    const start = !chats.length && ((g.org && isDispatcher()) || state.user.role==='customer');
+    return `<section class="space-group" data-space="${g.key}">
+      <button class="space-name" data-space-key="${g.key}" aria-expanded="${current}">
+        <span class="chat-logo">${esc(initials(g.name))}</span><span><strong>${esc(g.name)}</strong>
+        <small>${g.key==='team'?'Задачи команды · '+tasks.length:'Открыто · '+open.length}${decisions?'  /  Согласования · '+decisions:''}</small></span>
+        ${unread?`<span class="unread-count">${unread}</span>`:''}<span aria-hidden="true">›</span></button>
+      <div class="space-topics" ${current?'':'hidden'}>
+        ${tickets.length||chats.length?'<button class="space-history button small">Все сообщения и файлы</button>':''}
+        ${chats.map(renderRow).join('')}${start?`<button class="chat-item space-start" data-start-space="${g.org||''}">${icon('chat',16)} Общий чат</button>`:''}
+        ${open.map(renderRow).join('')}${tasks.map(renderRow).join('')}
+        ${archive.length?`<details class="space-archive" ${archive.some(r=>r.key===active)||state.openArchive===g.key?'open':''}><summary>Закрытые заявки · ${archive.length}</summary>${archive.map(renderRow).join('')}</details>`:''}
+      </div></section>`;
   }).join('');
-  return `<div class="inbox-list"><div class="inbox-list-head"><div class="inbox-sections" role="group" aria-label="Разделы переписки">${sectionButton('general', 'Общие', state.chats.length)}${sectionButton('tickets', 'Чаты заявок', state.tickets.length)}</div><label class="inbox-search">${icon('search', 15)}<span class="visually-hidden">Поиск по диалогам</span><input type="search" id="chat-search" placeholder="${tickets ? 'Номер, тема или заказчик' : 'Компания, заказчик или сообщение'}" value="${esc(search || '')}"></label>${startChat}</div><div class="inbox-items">${items || `<div class="empty"><strong>${tickets ? 'Заявок пока нет' : 'Диалогов пока нет'}</strong>${tickets ? 'Здесь появятся переписки по доступным вам заявкам.' : isDispatcher() ? 'Выберите компанию, чтобы начать общий чат.' : 'Когда участник компании напишет в общий чат, диалог появится здесь.'}</div>`}</div><div class="empty chat-no-results" id="chat-no-results" role="status" hidden><strong>Диалог не найден</strong>Попробуйте другой поисковый запрос.</div></div>`;
+}
+function showSpaceFeed(key, mobile=false) {
+  const group = clientSpaces(inboxData().sections.all[1]).find(g=>g.key===key);
+  let host = document.querySelector('.inbox-empty.space-feed');
+  if (!group) return;
+  if (mobile) {
+    host = document.createElement('dialog');
+    host.className = 'team-dialog space-feed';
+    document.body.append(host);
+    const dismiss=()=>host.close();
+    window.addEventListener('hashchange',dismiss,{once:true});
+    host.onclose = ()=>{window.removeEventListener('hashchange',dismiss);host.remove();};
+    host.showModal();
+  }
+  if (!host) return;
+  host.innerHTML = `<header><div><span class="eyebrow">История общения</span><h2>${esc(group.name)}</h2></div>
+    ${mobile?'<button class="button small" data-dismiss>Закрыть</button>':''}</header>
+    <input class="field" type="search" placeholder="Поиск по сообщениям и названиям файлов" aria-label="Поиск в истории клиента">
+    <div class="space-stream"></div>`;
+  host.querySelector('[data-dismiss]')?.addEventListener('click',()=>host.close());
+  const stream = host.querySelector('.space-stream');
+  const input = host.querySelector('input');
+  let timer, revision=0;
+  async function load(offset=0) {
+    const request = ++revision;
+    if (!offset) stream.innerHTML = '<div class="empty">Загрузка…</div>';
+    const more = stream.querySelector('[data-more]');
+    if (more) more.disabled = true;
+    try {
+      const items = await api('/communication-feed?'+new URLSearchParams({space:key,q:input.value,offset}));
+      if (!stream.isConnected || request!==revision) return;
+      more?.remove();
+      if (!offset) stream.innerHTML = '';
+      for (const m of items.slice(0,50)) {
+        const row = group.rows.find(r=>r.key===m.source+'-'+m.ref);
+        if (!row) continue;
+        const btn = document.createElement('button');
+        btn.className = 'space-entry';
+        btn.innerHTML = `<small>${esc(row.type==='chat'?'Общий чат':row.title)} · ${date(m.created_at)}</small>
+          <strong>${esc(m.author)}</strong><span>${m.category==='file'?'Файл · ':''}${esc(m.body)}</span>`;
+        btn.onclick = async ()=>{
+          if (mobile) host.close();
+          state.inboxSection='all'; state.chatSearch=''; state.onlyUnread=false;
+          if (row.type==='chat') await openChat(row.id); else await openTicketChat(row.id);
+          const target = document.querySelector(m.category==='file'?`a[href="/api/attachments/${m.id}"]`:`#msg-${m.id}`);
+          if (target) {
+            target.closest('details')?.setAttribute('open','');
+            target.scrollIntoView({block:'center'});
+            target.classList.add('space-match');
+          }
+        };
+        stream.append(btn);
+      }
+      if (items.length>50) {
+        stream.insertAdjacentHTML('beforeend','<button class="button" data-more>Показать ещё</button>');
+        stream.querySelector('[data-more]').onclick=()=>load(offset+50);
+      }
+      if (!stream.childElementCount) {
+        stream.innerHTML=`<p class="muted">${input.value?'Ничего не найдено':'Сообщений пока нет. Откройте ветку, чтобы начать обсуждение.'}</p>`;
+        if (!input.value) for (const r of group.rows.filter(r=>r.type==='ticket' && r.item.status!=='closed')) {
+          const btn=document.createElement('button');
+          btn.className='space-entry';
+          btn.innerHTML=`<small>${esc(statusNames[r.item.status])}</small><strong>${esc(r.title)}</strong>`;
+          btn.onclick=()=>{if (mobile) host.close();state.inboxSection='all';openTicketChat(r.id);};
+          stream.append(btn);
+        }
+      }
+    } catch (e) {
+      if (request===revision) stream.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    }
+  }
+  input.oninput=()=>{clearTimeout(timer);revision++;timer=setTimeout(()=>load(),250);};
+  load();
+}
+function chatListPanel() {
+  const {sections} = inboxData();
+  const staff = state.user.role !== 'customer';
+  const current = sections[state.inboxSection] ? state.inboxSection : 'all';
+  const active = state.view === 'chat' ? 'chat-' + state.currentChat.chat.id : state.view === 'ticket-chat'
+    ? 'ticket-' + state.current.ticket.id : state.view === 'task-chat' ? 'task-' + state.inboxTask.id : '';
+  const spaces = clientSpaces(sections.all[1]);
+  const filters = Object.entries(sections).filter(([id])=>!attentionTabs.includes(id)).map(([id,[label,items]]) =>
+    `<button type="button" class="${current === id ? 'active' : ''}" data-inbox-section="${id}" aria-pressed="${current === id}">${label}<span>${id==='all'?spaces.length:items.length}</span></button>`).join('');
+  const stamp = row => current === 'events' ? row.group.latest : current === 'team' && row.note ? row.note : row.stamp;
+  const records = [...attentionTabs,'approvals'].includes(current)?sections[current][1]:[...sections[current][1]].sort((a,b) => Number(!!b.unread)-Number(!!a.unread) || String(stamp(b)||'').localeCompare(String(stamp(a)||'')));
+  const renderRow = r => {
+    const selected = r.key === active;
+    const internal = !r.queue && staff && r.type!=='chat' && (current === 'team' || (r.mention && current !== 'approvals'));
+    const approval = r.queue==='approvals' || (r.action && current === 'all' && !internal && !r.unread);
+    const mode = internal ? 'notes' : approval ? 'approvals' : 'messages';
+    const preview = r.queue?r.reason:current === 'events' ? r.group.events[0].text : approval ? r.action.action || r.action.title
+      : internal && r.type === 'ticket' ? (r.note ? 'Заметки команды' : 'Добавить заметку') : r.preview;
+    const glyph = r.type === 'task' ? 'check' : internal ? 'lock' : approval ? 'alert' : r.type;
+    const attr = {ticket:'ticket-chat',chat:'chat',task:'task-chat'}[r.type];
+    return `<button class="chat-item ${selected ? 'active' : ''}" data-${attr}="${r.id}" data-mode="${mode}" data-unread="${r.unread}" ${selected ? 'aria-current="true"' : ''}>
+      <span class="chat-logo">${icon(glyph,17)}</span><span class="chat-item-text"><strong>${esc(current==='all' && r.type==='chat'?'Общий чат':r.title)}</strong>
+      ${current==='all' && r.type==='chat'?'':`<small>${esc(current==='all' && r.type==='ticket'?statusNames[r.item.status]+(r.item.visibility==='organization'?'':' · Личная'):r.info)}</small>`}${current==='all' && preview===statusNames[r.item.status]?'':`<small>${esc(preview || '')}</small>`}</span><span class="chat-item-meta">${r.since ? attentionAge(r.since) : stamp(r) ? date(stamp(r)) : ''}
+      ${r.unread ? `<span class="unread-count">${r.unread}</span>` : ''}</span></button>`;
+  };
+  const items = current==='all'?spaceList(clientSpaces(records),active,renderRow):records.map(renderRow).join('');
+  const start = current === 'general' || (current === 'all' && !spaces.length);
+  const startChat = !start ? '' : !staff ? '<button class="button small" id="start-support">Написать в поддержку</button>' : isDispatcher() ? `<details class="start-company-chat"><summary class="button small">Начать общий чат</summary><form id="start-company-chat" class="form"><label>Компания<select class="field" name="organization_id" required><option value="">Выберите компанию</option>${state.organizations.map(o => `<option value="${o.id}">${esc(o.name)}</option>`).join('')}</select></label><p role="alert" id="start-chat-error" hidden></p><button class="button primary">Открыть чат</button></form></details>` : '';
+  return `<div class="inbox-list"><div class="inbox-list-head">
+    ${attentionBar(sections)}${reminderSchedule()}
+    <div class="inbox-sections" role="group" aria-label="Разделы переписки">${filters}</div>
+    <label class="inbox-search">${icon('search',15)}<input type="search" aria-label="Поиск по диалогам" id="chat-search" placeholder="Поиск по диалогам" value="${esc(state.chatSearch || '')}"></label>
+    <div class="hub-options"><button class="delivery-link" data-notice-settings>Каналы уведомлений</button><label><input id="hub-unread" type="checkbox" ${state.onlyUnread ? 'checked' : ''}> Непрочитанные</label>${current==='all' && spaces.length>1?'<button type="button" class="button small" id="space-switch">Все клиенты</button>':''}${startChat}</div>
+    </div><div class="inbox-items">${items}<div class="empty" id="chat-no-results" hidden role="status">Нет подходящих диалогов</div></div></div>`;
+}
+function paintInboxUnread() {
+  const panel = document.querySelector('.inbox-list');
+  if (!panel || !inboxViews.includes(state.view)) return;
+  const unread = state.notifications.filter(n => !n.read_at).length + (state.teamWorkspace?.events || []).filter(e => e.entity === 'tasks' && !e.read_at).length;
+  document.querySelectorAll('[data-nav="chats"]').forEach(button => {
+    const mobile = button.closest('.tabbar');
+    button.querySelector('.nav-count,.dot-count')?.remove();
+    if (unread) button.insertAdjacentHTML('beforeend', `<span class="${mobile ? 'dot-count' : 'nav-count accent'}">${unread}</span>`);
+  });
+  const bell = document.querySelector('#notification-count');
+  if (bell) bell.textContent = unread || '';
+  if (panel.querySelector('.start-company-chat[open]')) return;
+  const input = panel.querySelector('#chat-search');
+  const focus = input === document.activeElement;
+  const position = input.selectionStart;
+  const policyOpen=panel.querySelector('.reminder-policy')?.open;
+  const headTop = panel.querySelector('.inbox-list-head').scrollTop;
+  const top = panel.querySelector('.inbox-items').scrollTop;
+  panel.outerHTML = chatListPanel();
+  if (policyOpen) document.querySelector('.reminder-policy')?.setAttribute('open','');
+  showAttentionOverview();
+  bindChatList();
+  document.querySelector('.inbox-list-head').scrollTop = headTop;
+  document.querySelector('.inbox-items').scrollTop = top;
+  if (focus) {
+    const next = document.querySelector('#chat-search');
+    next.focus({preventScroll:true});
+    next.setSelectionRange(position,position);
+  }
+}
+let inboxTimer;
+function updateInboxSoon() {
+  clearTimeout(inboxTimer);
+  const account = state.user.id;
+  inboxTimer = setTimeout(async () => {
+    if (!inboxViews.includes(state.view) || state.user?.id !== account) return;
+    const staff = state.user.role !== 'customer';
+    const keys = ['tickets','chats',staff ? 'decisions' : 'waiting'];
+    const results = await Promise.allSettled([api('/tickets'),api('/chats'),api(staff ? '/decisions' : '/waiting-on-me')]);
+    if (state.user?.id !== account || !inboxViews.includes(state.view)) return;
+    results.forEach((result,i) => { if(result.status === 'fulfilled') state[keys[i]] = result.value; });
+    paintInboxUnread();
+    loadNoticeSummary();
+    const host=document.querySelector('.inbox-empty.space-feed');
+    if (host && state.spaceKey && state.spaceKey!=='team' && !host.querySelector('input')?.value && !host.contains(document.activeElement) && !host.querySelector('.space-stream')?.scrollTop) showSpaceFeed(state.spaceKey);
+  },350);
 }
 function bindChatList() {
+  document.querySelector('[data-notice-settings]')?.addEventListener('click',openMessengers);
+  paintReplyControl();
+  document.querySelector('#space-switch')?.addEventListener('click',()=>{
+    state.spaceHistory=false;
+    state.spacesCollapsed=true;
+    state.onlyUnread=false;
+    state.chatSearch='';
+    setView('chats');
+    document.querySelector('.inbox-items').scrollTop=0;
+  });
+  document.querySelectorAll('.space-group').forEach(section=>{
+    const key = section.dataset.space;
+    const select = (mobile=false)=>{
+      state.spaceKey=key;
+      if (mobile) return showSpaceFeed(key,true);
+      state.spaceHistory=!state.spacesCollapsed && key!=='team';
+      if (state.view!=='chats' || !document.querySelector('.space-feed') || !state.spaceHistory) return setView('chats');
+      paintInboxUnread();
+      showSpaceFeed(key);
+      document.querySelector(`[data-space-key="${key}"]`)?.scrollIntoView({block:'nearest'});
+    };
+    section.querySelector('.space-name').onclick=()=>{
+      state.spacesCollapsed=state.view==='chats' && state.spaceHistory && state.spaceKey===key && !state.spacesCollapsed;
+      state.chatSearch=''; state.onlyUnread=false;
+      select();
+    };
+    section.querySelector('.space-history')?.addEventListener('click',()=>{state.spacesCollapsed=false;select(matchMedia('(max-width:900px)').matches);});
+    const archive=section.querySelector('details');
+    if (archive) archive.ontoggle=()=>{
+      if (archive.isConnected && !state.chatSearch && !state.onlyUnread) state.openArchive=archive.open?key:null;
+    };
+    section.querySelector('[data-start-space]')?.addEventListener('click',async e=>{
+      const button=e.currentTarget, nav=beginNavigation();
+      button.disabled=true;
+      try {
+        const chat=await api('/chats',{method:'POST',body:JSON.stringify(button.dataset.startSpace?{organization_id:Number(button.dataset.startSpace)}:{})});
+        if (!isNavigationCurrent(nav)) return;
+        await refresh();
+        if (isNavigationCurrent(nav)) await openChat(chat.id);
+      } catch(error) {showError(error);} finally {button.disabled=false;}
+    });
+  });
+
   const startForm = document.querySelector('#start-company-chat');
   if (startForm) startForm.onsubmit = async event => {
     event.preventDefault();
@@ -2872,33 +3904,199 @@ function bindChatList() {
     } finally { button.disabled = false; }
   };
 
-  document.querySelectorAll('[data-chat]').forEach(el => el.onclick = () => openChat(Number(el.dataset.chat)));
-  document.querySelectorAll('[data-ticket-chat]').forEach(el => el.onclick = () => openTicketChat(Number(el.dataset.ticketChat)));
-  document.querySelectorAll('[data-inbox-section]').forEach(el => el.onclick = () => { state.inboxSection = el.dataset.inboxSection; setView('chats'); });
+
+  document.querySelector('#start-support')?.addEventListener('click', async () => {
+    const nav = beginNavigation();
+    try {
+      const chat = await api('/chats', {method:'POST'});
+      if (!isNavigationCurrent(nav)) return;
+      state.chatSearch = ''; state.onlyUnread = false;
+      await openChat(chat.id);
+      updateInboxSoon();
+    } catch (error) { showError(error); }
+  });
+  document.querySelectorAll('.inbox-list [data-chat]').forEach(el => el.onclick = () => openChat(Number(el.dataset.chat)));
+  document.querySelectorAll('.inbox-list [data-ticket-chat]').forEach(el => el.onclick = () => openTicketChat(Number(el.dataset.ticketChat), el.dataset.mode));
+  document.querySelectorAll('.inbox-list [data-task-chat]').forEach(el => el.onclick = () => openTaskChat(Number(el.dataset.taskChat)));
+  document.querySelectorAll('[data-inbox-section]').forEach(el => el.onclick = () => {
+    state.inboxSection = el.dataset.inboxSection;
+    state.onlyUnread=false;
+    state.spaceHistory=false;
+    if (state.inboxSection==='all') state.spacesCollapsed=true;
+    state.chatSearch = '';
+    if (state.view==='chats') return renderChats();
+    document.querySelector('.start-company-chat')?.removeAttribute('open');
+    paintInboxUnread();
+    const list = document.querySelector('.inbox-items');
+    if (list) list.scrollTop = 0;
+  });
   const search = document.querySelector('#chat-search');
+  const unread = document.querySelector('#hub-unread');
   const filter = () => {
-    state[state.inboxSection === 'tickets' ? 'ticketChatSearch' : 'chatSearch'] = search.value;
-    const query = search.value.trim().toLocaleLowerCase('ru-RU');
-    let visible = 0;
-    document.querySelectorAll('.chat-item').forEach(el => { el.hidden = Boolean(query) && !el.textContent.toLocaleLowerCase('ru-RU').includes(query); if (!el.hidden) visible++; });
-    const empty = document.querySelector('#chat-no-results');
-    if (empty) empty.hidden = !query || visible > 0 || !(state.inboxSection === 'tickets' ? state.tickets : state.chats).length;
+    state.chatSearch = search.value;
+    state.onlyUnread = unread.checked;
+    const words = search.value.trim().toLowerCase().replace(/^[№#]\s*(?=\d)/,'').split(/\s+/);
+    let count = 0;
+    document.querySelectorAll('.inbox-list .chat-item').forEach(el => {
+      el.hidden = (unread.checked && !Number(el.dataset.unread)) || !words.every(w => (el.textContent+' '+(el.closest('.space-group')?.querySelector('strong')?.textContent||'')).toLowerCase().includes(w));
+      if (!el.hidden) count++;
+    });
+    document.querySelectorAll('.space-group').forEach(section=>{
+      const filtering=!!search.value.trim()||unread.checked;
+      const expanded=filtering || (!state.spacesCollapsed && section.dataset.space===state.spaceKey);
+      section.hidden=!section.querySelector('.chat-item:not([hidden])');
+      section.querySelector('.space-topics').hidden=!expanded;
+      section.querySelector('.space-name').setAttribute('aria-expanded',String(expanded));
+      const archive=section.querySelector('details');
+      if (archive) {
+        archive.hidden=!archive.querySelector('.chat-item:not([hidden])');
+        archive.open=filtering||!!archive.querySelector('.active')||state.openArchive===section.dataset.space;
+      }
+    });
+    document.querySelector('#chat-no-results').hidden = count > 0;
   };
-  if (search) { search.addEventListener('input', filter); filter(); }
+  search.oninput = unread.onchange = filter;
+  filter();
+  const selected=document.querySelector('.inbox-list .chat-item.active');
+  if (selected && !selected.hidden && matchMedia('(min-width:901px)').matches) selected.scrollIntoView({block:'nearest'});
 }
 function renderChats() {
-  const unread = state.notifications.filter(n => ['chat', 'ticket'].includes(n.target) && !n.read_at).length;
-  shell('Общий чат', '', `<section class="panel inbox no-thread">${chatListPanel(null)}<div class="inbox-empty"><div>${icon('chat', 28)}<p><strong>Выберите диалог</strong><br>Выберите общий диалог или чат заявки слева.</p></div></div></section>`, { kicker: 'Общие диалоги и чаты заявок', lead: `${state.chats.length} ${plural(state.chats.length, ['общий диалог', 'общих диалога', 'общих диалогов'])} · ${state.tickets.length} ${plural(state.tickets.length, ['чат заявки', 'чата заявок', 'чатов заявок'])}${unread ? ` · ${unread} ${plural(unread, ['непрочитанное', 'непрочитанных', 'непрочитанных'])}` : ''}` });
+  const overview=!state.spaceHistory || state.inboxSection!=='all';
+  shell('Центр коммуникаций', '', `<div data-notice-summary></div><section class="panel inbox no-thread">${chatListPanel()}
+    ${overview?'<div class="inbox-empty attention-overview"></div>':'<div class="inbox-empty space-feed"></div>'}</section>`,{kicker:'Входящие'});
   bindChatList();
+  loadNoticeSummary();
+  if (overview) showAttentionOverview();
+  else if (state.spaceKey) showSpaceFeed(state.spaceKey);
+}
+async function openTaskChat(id) {
+  if (state.user.role === 'customer') return setView('chats');
+  const nav = beginNavigation();
+  try {
+    const task = await api('/tasks/' + id);
+    if (!isNavigationCurrent(nav)) return;
+    state.inboxTask = task;
+    setView('task-chat');
+    const events = (state.teamWorkspace?.events || []).filter(e => e.entity === 'tasks' && e.entity_id === id && !e.read_at);
+    await Promise.allSettled(events.map(async e => {
+      await api('/team/notifications/' + e.id + '/read', {method:'POST'});
+      e.read_at = new Date().toISOString();
+    }));
+    paintInboxUnread();
+  } catch (error) { if (isNavigationCurrent(nav)) showError(error); }
+}
+function taskDiscussionHtml(task) {
+  return task.comments.map(c => `<article><strong>${esc(c.author_name)}</strong> <small>${date(c.created_at)}</small><p>${esc(c.body)}</p></article>`).join('') || '<p class="empty">Здесь можно обсудить задачу с коллегами.</p>';
+}
+async function refreshTaskDiscussion() {
+  const task = state.inboxTask;
+  const nav = navigationSnapshot();
+  const fresh = await api('/tasks/' + task.id);
+  if (!isNavigationCurrent(nav) || state.inboxTask !== task) return;
+  const list = document.querySelector('.hub-comments');
+  if (!list || JSON.stringify(task.comments) === JSON.stringify(fresh.comments)) return;
+  const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+  list.innerHTML = taskDiscussionHtml(fresh);
+  if (atBottom) list.scrollTop = list.scrollHeight;
+  task.comments = fresh.comments;
+}
+function renderTaskChat() {
+  const task = state.inboxTask;
+  const review = task.can_edit && task.status === 'review' && task.reviewer_id === state.user.id;
+  const actions = review ? `<div class="hub-review"><strong>Результат на проверке</strong><p>${esc(task.description || '')}</p>
+    <button class="button small primary" data-review-status="done">Принять результат</button>
+    <button class="button small" data-review-status="working">Вернуть в работу</button></div>` : '';
+  const comments = taskDiscussionHtml(task);
+  const thread = `<section class="inbox-thread"><div class="inbox-thread-head">
+    <button class="icon-btn thread-back" id="back-chats" aria-label="К списку">←</button><span class="chat-logo">${icon('lock')}</span>
+    <div><strong>Задача №${task.id} · ${esc(task.title)}</strong><small>Внутреннее обсуждение</small></div>
+    <button class="button small" id="hub-open-task">Открыть задачу</button></div>
+    ${inboxEvents(inboxData().groups.get('task-' + task.id))}${actions}
+    <div class="messages hub-comments">${comments || '<p class="empty">Здесь можно обсудить задачу с коллегами.</p>'}</div>
+    ${task.can_comment ? `<form class="composer" id="hub-comment"><textarea data-draft="task-chat-${task.id}" name="body" required maxlength="10000" placeholder="Написать команде" aria-label="Комментарий к задаче"></textarea><div class="composer-bar"><small>Только для команды</small><button class="button primary">Отправить</button></div></form>` : '<p class="desk-empty">Только чтение</p>'}</section>`;
+  shell('Центр коммуникаций', '', `<section class="panel inbox has-thread ticket-inbox">${chatListPanel()}${thread}</section>`, {kicker:'Команда'});
+  bindChatList();
+  document.querySelector('#back-chats').onclick = () => setView('chats');
+  document.querySelector('#hub-open-task').onclick = () => TasksUI.open(task.id);
+  document.querySelectorAll('[data-review-status]').forEach(button => button.onclick = async () => {
+    button.disabled = true;
+    const nav = navigationSnapshot();
+    try {
+      await api('/tasks/' + task.id, {method:'PATCH', body:JSON.stringify({version:task.version,status:button.dataset.reviewStatus})});
+      if (isNavigationCurrent(nav)) { await openTaskChat(task.id); updateInboxSoon(); }
+    } catch (error) { button.disabled = false; showError(error); }
+  });
+  const form = document.querySelector('#hub-comment');
+  const list = document.querySelector('.hub-comments');
+  list.scrollTop = list.scrollHeight;
+  if (!form) return;
+  bindCtrlEnter('#hub-comment');
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const text = form.elements.body.value.trim();
+    if (!text || form.querySelector('button').disabled) return;
+    const nav = navigationSnapshot();
+    form.querySelector('button').disabled = true;
+    try {
+      await api(`/tasks/${task.id}/comments`,{method:'POST',body:JSON.stringify({body:text,request_id:form.dataset.requestId ||= crypto.randomUUID()})});
+      if (!isNavigationCurrent(nav)) return;
+      clearDraft('task-chat-' + task.id);
+      await openTaskChat(task.id);
+    } catch (error) { if (isNavigationCurrent(nav)) showError(error); }
+    finally { form.querySelector('button').disabled = false; }
+  };
+}
+async function reloadAfterDecision(id) {
+  const nav = navigationSnapshot();
+  if (state.current?.ticket.id !== id || !['detail','ticket-chat'].includes(state.view)) return;
+  if (state.view === 'ticket-chat') {
+    await openTicketChat(id, state.inboxPane || 'messages');
+    updateInboxSoon();
+    return;
+  }
+  await refresh();
+  if (isNavigationCurrent(nav)) await openTicket(id);
+}
+function showInboxPane(mode) {
+  const {ticket, estimates = [], messages, read_state} = state.current;
+  const staff = state.user.role !== 'customer';
+  if (!staff && mode === 'notes') mode = 'messages';
+  const previous = state.inboxPane;
+  state.inboxPane = mode;
+  document.querySelectorAll('[data-hub-pane]').forEach(el => { el.hidden = el.dataset.hubPane !== mode; });
+  document.querySelectorAll('[data-hub-tab]').forEach(el => el.setAttribute('aria-pressed',String(el.dataset.hubTab === mode)));
+  if (mode === 'notes') {
+    loadInternalNotes(ticket.id);
+    const mentions = state.notifications.filter(n => n.kind === 'mention' && n.ticket_id === ticket.id && !n.read_at);
+    if (mentions.length) Promise.all(mentions.map(n => api('/notifications/' + n.id + '/read',{method:'POST'}))).then(loadNotifications).catch(showError);
+  } else if (mode === 'approvals') {
+    const host = document.querySelector('.hub-approval');
+    if (!host.dataset.ready) {
+      host.dataset.ready = '1';
+      renderEstimate(ticket, estimates, staff);
+      renderAcceptance(ticket, staff);
+      renderOperations(true);
+      bindDrafts(host);
+    }
+    const action = host.querySelector('.needs-action');
+    if (action) host.scrollTop = Math.max(0, action.offsetTop - 12);
+  } else {
+    bindConversation('ticket', ticket.id, messages, read_state);
+    if (previous !== 'messages') refreshConversation('ticket', ticket.id).catch(showError);
+    const box = document.querySelector('#ticket-chat-messages');
+    box.scrollTop = box.scrollHeight;
+    popLastMessage(box);
+  }
+  fitConversationViewport();
 }
 async function openChat(id) {
   const navigation = beginNavigation();
   if(state.view!=='chat'||state.currentChat?.chat?.id!==id)delayedLoading('Общий чат','list');
-  try{const detail=await api(`/chats/${id}`);if(!isNavigationCurrent(navigation))return;state.currentChat=detail;state.inboxSection='general';state.view='chat';state.error='';render();}
+  try{const detail=await api(`/chats/${id}`);if(!isNavigationCurrent(navigation))return;state.currentChat=detail;state.view='chat';state.error='';render();}
   catch(error){if(isNavigationCurrent(navigation))showError(error);}
 }
 let ticketChatLoad = 0;
-async function openTicketChat(id) {
+async function openTicketChat(id, mode = 'messages') {
   const navigation = beginNavigation();
   const load = ++ticketChatLoad;
   const accountId = state.user.id;
@@ -2907,11 +4105,55 @@ async function openTicketChat(id) {
     const detail = await api(`/tickets/${id}`);
     if (!isNavigationCurrent(navigation) || load !== ticketChatLoad || state.user?.id !== accountId || `${state.view}:${state.inboxSection}` !== origin) return;
     state.current = detail;
-    state.inboxSection = 'tickets';
+    state.inboxPane = mode;
     state.view = 'ticket-chat';
     state.error = '';
     render();
   } catch (error) { if (isNavigationCurrent(navigation) && load === ticketChatLoad) showError(error); }
+}
+function threadControls(t) {
+  const dispatch = isDispatcher();
+  const editable = dispatch && t.status!=='closed';
+  const remaining=Math.max(0,(t.approved_minutes||0)-(t.actual_minutes||0));
+  const {logForm,requestForm}=workEntryForms(t,t.assignee_id===state.user.id && t.can_write!==false,remaining);
+  return `<aside class="inbox-info space-controls" aria-label="Управление заявкой">
+    <div class="info-block"><span class="eyebrow">Заявка №${t.id}</span><strong>${esc(statusNames[t.status])}</strong>
+    <small>${t.visibility==='organization'?'Доступна компании':'Личная заявка'}</small>
+    <details><summary>Описание</summary><p>${esc(t.description)}</p></details></div>
+    ${editable?`<label>Ответственный<select class="field" id="space-owner"><option value="">Не назначен</option>${state.staff.map(x=>`<option value="${x.id}" ${x.id===t.assignee_id?'selected':''}>${esc(staffLabel(x))}</option>`).join('')}</select></label>
+    <label>Приоритет<select class="field" id="space-priority">${Object.entries(priorityNames).map(([v,label])=>`<option value="${v}" ${v===(t.priority||'normal')?'selected':''}>${esc(label)}</option>`).join('')}</select></label>`:
+    `<div class="info-block"><small>Приоритет · ${esc(priorityNames[t.priority]||'Обычный')}</small>${state.user.role!=='customer'?`<strong>${esc(t.assignee_name||'Не назначен')}</strong>`:''}</div>`}
+    ${dispatch?'<button class="button small" id="edit-ticket">Изменить заявку</button>':''}
+    ${t.settlement?settlementPanel(t.settlement):`<div class="info-block"><small>Согласовано · ${hours(t.approved_minutes||0)}</small><small>Фактически · ${hours(t.actual_minutes||0)}</small></div>`}
+    <div class="ticket-progress"></div>
+    ${logForm?`<details id="space-work"><summary>Учёт времени · осталось ${hours(remaining)}</summary>${logForm}${requestForm}</details>`:''}</aside>`;
+}
+function bindThreadControls(t) {
+  const close=()=>document.querySelector('.chat-context-dialog')?.close();
+  document.querySelector('#chat-info-toggle').onclick=openChatContext;
+  document.querySelector('#edit-ticket')?.addEventListener('click',()=>{close();editTicket(t);});
+  document.querySelector('#edit-settlement')?.addEventListener('click',()=>{close();editSettlement(t.settlement);});
+  for (const [selector,path,field,original] of [['#space-owner','assignee','assignee_id',t.assignee_id],['#space-priority','priority','priority',t.priority]]) {
+    const input=document.querySelector(selector);
+    if (!input) continue;
+    input.onchange=async ()=>{
+      input.disabled=true;
+      try {
+        await api(`/tickets/${t.id}/${path}`,{method:'PATCH',body:JSON.stringify({[field]:path==='assignee'? Number(input.value)||null:input.value})});
+        if (!input.isConnected) return;
+        close();
+        toast('Заявка обновлена');
+        await reloadAfterDecision(t.id);
+      } catch(error) { input.value=original||''; showError(error); }
+      finally {input.disabled=false;}
+    };
+  }
+  const work=document.querySelector('#space-work');
+  if (work) {
+    bindDrafts(work);
+    bindWorkEntries(t,Math.max(0,(t.approved_minutes||0)-(t.actual_minutes||0)));
+  }
+  if (t.can_write!==false) renderTicketActions(t,state.current.estimates||[],state.user.role==='admin'||t.assignee_id===state.user.id);
 }
 function renderTicketChat() {
   const { ticket: t, messages, attachments = [], meeting_summaries = [] } = state.current;
@@ -2922,16 +4164,21 @@ function renderTicketChat() {
     header: `${esc(m.author_name)} · ${date(m.created_at)}`, canReply
   }), attachments).map(entry => entry.html).join('') || '<div class="empty">Сообщений пока нет. Здесь появится переписка по заявке.</div>';
   const files = attachments.length ? `<div class="ticket-chat-files"><details><summary>Файлы заявки · ${attachments.length}</summary>${attachments.map(attachmentLink).join('')}</details></div>` : '';
-  const thread = `<section class="inbox-thread conversation"><div class="inbox-thread-head"><button type="button" class="icon-btn thread-back" id="back-chats" aria-label="К списку диалогов">←</button><span class="chat-logo" aria-hidden="true">${icon('ticket', 20)}</span><div><strong>№${t.id} · ${esc(t.title)}</strong><small>${esc(t.customer_company || t.customer_name)} · ${esc(statusNames[t.status])}</small></div><button type="button" class="button small" id="open-ticket-card">Открыть заявку ${icon('arrow', 14)}</button></div>${files}<div class="messages" id="ticket-chat-messages">${items}</div>${ticketChatComposer(t, viewer, staff)}</section>`;
-  shell('Общий чат', '', `<section class="panel inbox has-thread ticket-inbox">${chatListPanel(t.id)}${thread}</section>`, { kicker: 'Общие диалоги и чаты заявок' });
+  const tabs = [['messages',staff ? 'С клиентом' : 'Переписка'], ...(staff ? [['notes','Команда']] : []), ['approvals','Согласование']];
+  const thread = `<section class="inbox-thread conversation"><div class="inbox-thread-head"><button type="button" class="icon-btn thread-back" id="back-chats" aria-label="К списку диалогов">←</button><span class="chat-logo" aria-hidden="true">${icon('ticket', 20)}</span><div><strong>№${t.id} · ${esc(t.title)}</strong><small>${esc(t.customer_company || t.customer_name)} · ${esc(statusNames[t.status])}</small></div><button type="button" class="button small" id="open-ticket-card">Карточка</button><button type="button" class="button small chat-info-toggle" id="chat-info-toggle">Детали</button></div>
+    <div class="hub-tabs">${tabs.map(([id,label]) => `<button data-hub-tab="${id}" type="button">${id==='notes'?icon('lock',13):''}${label}</button>`).join('')}</div>
+    ${inboxEvents(inboxData().groups.get('ticket-'+t.id))}
+    <div data-hub-pane="messages" class="hub-public">${files}<div class="messages" id="ticket-chat-messages">${items}</div>${ticketChatComposer(t, viewer, staff)}</div>
+    ${staff ? '<div data-hub-pane="notes" id="internal-notes-container" hidden></div>' : ''}
+    <div class="hub-approval detail-grid" data-hub-pane="approvals" hidden><div><section class="panel content"><h2>Описание заявки</h2><p>${esc(t.description)}</p></section></div></div></section>`;
+  shell('Центр коммуникаций', '', `<section class="panel inbox has-thread ticket-inbox">${chatListPanel(t.id)}${thread}${threadControls(t)}</section>`, { kicker: 'Общение по заявкам' });
   bindChatList();
   document.querySelector('#back-chats').onclick = () => setView('chats');
+  bindThreadControls(t);
   document.querySelector('#open-ticket-card').onclick = () => openTicket(t.id);
   bindTicketChatComposer(t, () => openTicketChat(t.id));
-  bindConversation('ticket', t.id, messages, state.current.read_state);
-  const box = document.querySelector('#ticket-chat-messages');
-  box.scrollTop = box.scrollHeight;
-  popLastMessage(box);
+  document.querySelectorAll('[data-hub-tab]').forEach(button => button.onclick = () => showInboxPane(button.dataset.hubTab));
+  showInboxPane(state.inboxPane || 'messages');
 }
 
 function openChatContext() {
@@ -3001,22 +4248,22 @@ function renderChatDetail() {
   const ticketButton = t => `<button class="linked-ticket" data-linked-ticket="${t.id}"><span>№${t.id} · ${esc(t.title)}</span>${t.status ? `<span class="badge ${esc(t.status)}">${statusNames[t.status]}</span>` : ''}</button>`;
   const assigneeSelect = dispatcher ? `<label class="select-inline"><span>Ведёт</span><select id="chat-assignee" aria-label="Ответственный за чат"><option value="">Без ответственного</option>${state.staff.map(x => `<option value="${x.id}">${esc(staffLabel(x))}</option>`).join('')}</select></label>` : '';
   const info = `<div class="inbox-info" role="complementary" aria-label="О диалоге"><div class="info-block"><span class="eyebrow">${chat.organization_id ? 'Компания' : 'Заказчик'}</span><strong>${esc(chat.customer_name)}</strong></div>${chat.organization_id ? `<div class="info-block"><span class="eyebrow">Участники компании · ${participants.length}</span>${participants.map(p => `<div>${esc(p.name)}</div>`).join('')}<small class="muted">Все участники компании видят эту переписку.</small></div>` : ''}${staff ? `<div class="info-block"><span class="eyebrow">Ответственный</span><strong>${esc(chat.assignee_name || 'Не назначен')}</strong></div>` : ''}${linked_tickets.length ? `<div class="info-block"><span class="eyebrow">Заявки из этого чата <span>${linked_tickets.length}</span></span>${linked_tickets.map(ticketButton).join('')}</div>` : ''}${otherTickets.length ? `<div class="info-block"><span class="eyebrow">Открытые заявки <span>${otherTickets.length}</span></span>${otherTickets.slice(0, 5).map(ticketButton).join('')}</div>` : ''}${staff ? serviceBlock(service_entries) : ''}</div>`;
-  const thread = `<section class="inbox-thread"><div class="inbox-thread-head"><button class="icon-btn thread-back" id="back-chats" aria-label="К списку диалогов">←</button><span class="chat-logo" aria-hidden="true">${initials(staff ? chat.customer_name : 'Линия')}</span><div><strong>${esc(chat.organization_id ? chat.customer_name : staff ? chat.customer_name : 'Служба поддержки')}</strong><small>${chat.organization_id ? `Чат всей компании · ${participants.length} ${plural(participants.length, ['участник', 'участника', 'участников'])} · ` : ''}${messages.length} ${plural(messages.length, ['сообщение', 'сообщения', 'сообщений'])}</small></div>${staff ? `<button class="button small" type="button" id="open-service-form">${icon('clock', 14)}Учесть время</button>` : ''}${assigneeSelect}<button type="button" class="icon-btn chat-info-toggle" id="chat-info-toggle" aria-label="О диалоге и связанных заявках">${icon('alert', 18)}</button></div><div class="messages" id="chat-messages">${items}</div><form class="composer" id="chat-message-form">${replyBar('chat', chat.id)}<label class="visually-hidden" for="chat-body">Сообщение</label><textarea id="chat-body" data-draft="chat-${chat.id}" name="body" required maxlength="10000" placeholder="${staff ? `Ответить: ${esc(chat.customer_name)}` : 'Напишите сообщение команде…'}"></textarea><div class="composer-files" id="chat-files"></div><div class="composer-bar"><label class="upload-label">${icon('paperclip', 15)}Файлы<input name="files" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.doc,.docx,.xls,.xlsx,.csv,.zip"></label><span class="composer-hint">Ctrl + Enter — отправить</span><button class="button primary">Отправить</button></div></form></section>`;
-  shell(staff ? 'Общий чат' : 'Чат с командой', '', `<section class="panel inbox has-thread">${chatListPanel(chat.id)}${thread}${info}</section>`, { kicker: chat.organization_id ? 'Общий чат компании с командой поддержки' : staff ? 'Переписка без привязки к заявке' : 'Личный кабинет' });
+  const thread = `<section class="inbox-thread"><div class="inbox-thread-head"><button class="icon-btn thread-back" id="back-chats" aria-label="К списку диалогов">←</button><span class="chat-logo" aria-hidden="true">${initials(staff ? chat.customer_name : 'EdVion Desk')}</span><div><strong>${esc(chat.organization_id ? chat.customer_name : staff ? chat.customer_name : 'Служба поддержки')}</strong><small>${chat.organization_id ? `Чат всей компании · ${participants.length} ${plural(participants.length, ['участник', 'участника', 'участников'])} · ` : ''}${messages.length} ${plural(messages.length, ['сообщение', 'сообщения', 'сообщений'])}</small></div>${staff ? `<button class="button small" type="button" id="open-service-form">${icon('clock', 14)}Учесть время</button>` : ''}${assigneeSelect}<button type="button" class="icon-btn chat-info-toggle" id="chat-info-toggle" aria-label="О диалоге и связанных заявках">${icon('alert', 18)}</button></div>${inboxEvents(inboxData().groups.get('chat-'+chat.id))}<div class="messages" id="chat-messages">${items}</div><form class="composer" id="chat-message-form">${replyBar('chat', chat.id)}<label class="visually-hidden" for="chat-body">Сообщение</label><textarea id="chat-body" data-draft="chat-${chat.id}" name="body" required maxlength="10000" placeholder="${staff ? `Ответить: ${esc(chat.customer_name)}` : 'Напишите сообщение команде…'}"></textarea><div class="composer-files" id="chat-files"></div><div class="composer-bar"><label class="upload-label">${icon('paperclip', 15)}Файлы<input name="files" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.doc,.docx,.xls,.xlsx,.csv,.zip"></label><span class="composer-hint">Ctrl + Enter — отправить</span><button class="button primary">Отправить</button></div></form></section>`;
+  shell('Центр коммуникаций', '', `<section class="panel inbox has-thread">${chatListPanel(chat.id)}${thread}${info}</section>`, { kicker: chat.organization_id ? 'Общий чат компании с командой поддержки' : staff ? 'Переписка без привязки к заявке' : 'Личный кабинет' });
   bindChatList();
   document.querySelector('#chat-info-toggle').onclick = openChatContext;
-  document.querySelectorAll('[data-linked-ticket]').forEach(el => el.onclick = () => openTicket(Number(el.dataset.linkedTicket)));
+  document.querySelectorAll('[data-linked-ticket]').forEach(el => el.onclick = () => openTicketChat(Number(el.dataset.linkedTicket)));
   if (staff) {
     document.querySelector('#chat-message-form').insertAdjacentHTML('afterend', '<form class="form chat-ticket-form" id="chat-ticket-form" hidden><strong>Новая заявка из чата</strong><label>Тема<input class="field" name="title" required minlength="3" maxlength="140"></label><input type="hidden" name="message_id"><div class="row"><button class="button primary">Создать заявку</button><button class="button" type="button" id="cancel-chat-ticket">Отмена</button></div></form>' + serviceForm(chatServiceTarget(chat), service_entries));
     bindChatMessageActions(state.currentChat);
     document.querySelector('#cancel-chat-ticket').onclick = () => document.querySelector('#chat-ticket-form').hidden = true;
-    document.querySelector('#chat-ticket-form').onsubmit = async e => { e.preventDefault(); const button = e.target.querySelector('button.primary'); button.disabled = true; try { const data = Object.fromEntries(new FormData(e.target)); const ticket = await api(`/chats/${chat.id}/tickets`, { method: 'POST', body: JSON.stringify({ title: data.title, message_id: Number(data.message_id) }) }); await refresh(); await openTicket(ticket.id); } catch (error) { showError(error); } };
+    document.querySelector('#chat-ticket-form').onsubmit = async e => { e.preventDefault(); const button = e.target.querySelector('button.primary'); button.disabled = true; try { const data = Object.fromEntries(new FormData(e.target)); const ticket = await api(`/chats/${chat.id}/tickets`, { method: 'POST', body: JSON.stringify({ title: data.title, message_id: Number(data.message_id) }) }); await refresh(); state.inboxSection='all'; await openTicketChat(ticket.id); } catch (error) { showError(error); } };
   }
   if (staff) bindServiceForm(chatServiceTarget(chat));
   document.querySelector('#back-chats')?.addEventListener('click', () => setView('chats'));
   if (dispatcher) { document.querySelector('#chat-assignee').value = chat.assignee_id || ''; document.querySelector('#chat-assignee').onchange = async e => { try { await api(`/chats/${chat.id}/assignee`, { method: 'PATCH', body: JSON.stringify({ assignee_id: e.target.value ? Number(e.target.value) : null }) }); await refresh(); await openChat(chat.id); } catch (error) { showError(error); } }; }
   bindCtrlEnter('#chat-message-form');
-  document.querySelector('#chat-message-form').onsubmit = async e => { e.preventDefault(); if (!e.target.elements.body.value.trim() && !e.target.elements.files.files.length) return showError(new Error('Введите сообщение или прикрепите файл')); const button = e.target.querySelector('button.primary'); button.disabled = true; const requestId = e.target.dataset.requestId || (e.target.dataset.requestId = crypto.randomUUID()); try { const files = [...e.target.elements.files.files]; const message = await api(`/chats/${chat.id}/messages`, { method: 'POST', body: JSON.stringify({ body: e.target.elements.body.value.trim() || `Прикреплены файлы: ${files.map(file => file.name).join(', ')}`.slice(0, 10000), request_id: requestId, reply_to_id: replyToId('chat', chat.id) }) }); clearDraft(`chat-${chat.id}`); state.replyTo = null; for (const file of files) { await upload(`/chats/${chat.id}/attachments`, file, { message_id: message.id }); e.target.querySelector('[data-remove-file="0"]').click(); } state.justSent = true; await refresh(); await openChat(chat.id); } catch (error) { showError(error); } finally { button.disabled = false; } };
+  document.querySelector('#chat-message-form').onsubmit = async e => { e.preventDefault(); if (!e.target.elements.body.value.trim() && !e.target.elements.files.files.length) return showError(new Error('Введите сообщение или прикрепите файл')); const button = e.target.querySelector('button.primary'); button.disabled = true; const requestId = e.target.dataset.requestId || (e.target.dataset.requestId = crypto.randomUUID()); try { const files = [...e.target.elements.files.files]; const message = await api(`/chats/${chat.id}/messages`, { method: 'POST', body: JSON.stringify({ body: e.target.elements.body.value.trim() || `Прикреплены файлы: ${files.map(file => file.name).join(', ')}`.slice(0, 10000), request_id: requestId, reply_to_id: replyToId('chat', chat.id) }) }); clearDraft(`chat-${chat.id}`); state.replyTo = null; for (const file of files) { await upload(`/chats/${chat.id}/attachments`, file, { message_id: message.id }); e.target.querySelector('[data-remove-file="0"]').click(); } await finishInboxSend(e.target, 'chat', chat.id); } catch (error) { showError(error); } finally { button.disabled = false; } };
   document.querySelector('#chat-messages').scrollTop = document.querySelector('#chat-messages').scrollHeight;
   popLastMessage(document.querySelector('#chat-messages'));
   bindChatFiles();
@@ -3041,7 +4288,379 @@ function renderProfile(){
   document.querySelector('#avatar-file').onchange=async e=>{const file=e.target.files?.[0];if(!file)return;if(file.size>2_000_000){showError(new Error('Фото должно быть меньше 2 МБ'));return;}try{const dataUrl=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('Не удалось прочитать файл'));reader.readAsDataURL(file);});state.profile=await api('/profile/me/avatar',{method:'POST',body:JSON.stringify({data_url:dataUrl})});await refresh();setView('profile');}catch(error){showError(error);}};
   document.querySelector('#avatar-remove')?.addEventListener('click',async()=>{try{state.profile=await api('/profile/me/avatar',{method:'DELETE'});await refresh();setView('profile');}catch(error){showError(error);}});
 }
-async function openMessengers(){delayedLoading('Мессенджеры','list');try{state.bots=await api('/bots');state.view='messengers';state.error='';render();}catch(error){showError(error);}}
+const deliveryColumns = {banner:'В кабинете',push:'Push',email:'Почта',telegram:'Telegram',max:'MAX'};
+function scheduleEditor(info) {
+  const values=info.draft?.schedule||info.notices.schedule;
+  const labels=['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
+  const zones=info.notices.zones;
+  const names={'Europe/Minsk':'Минск','Europe/Moscow':'Москва','Asia/Almaty':'Алматы','Asia/Yekaterinburg':'Екатеринбург','Asia/Vladivostok':'Владивосток','Asia/Novosibirsk':'Новосибирск','Europe/Kaliningrad':'Калининград'};
+  const list=[...new Set([...Object.keys(names),...zones])].filter(zone=>zones.includes(zone));
+  return `<section class="schedule-box">
+    <div class="schedule-heading"><label><input type="checkbox" name="scheduled" ${values.enabled?'checked':''}> Получать уведомления по расписанию</label>
+    <button class="button small primary" type="submit">Сохранить</button></div>
+    <p class="muted" data-schedule-note></p>
+    <div data-schedule-fields ${values.enabled?'':'hidden'}>
+      <div class="schedule-days" role="group" aria-label="Дни доставки">
+        ${labels.map((label,i)=>`<label><input name="weekdays" type="checkbox" value="${i}" ${values.days.includes(i)?'checked':''}><span>${label}</span></label>`).join('')}
+        <button type="button" class="delivery-link" data-days="5">Будни</button>
+        <button type="button" class="delivery-link" data-days="7">Все дни</button>
+      </div>
+      <div class="schedule-times"><label>С<input type="time" class="field" name="starts" required value="${values.start}"></label>
+      <label>До<input type="time" class="field" name="ends" required value="${values.end}"></label>
+      <label>Часовой пояс<select name="zone" class="field">${list.map(zone=>`<option value="${esc(zone)}" ${zone===values.zone?'selected':''}>${esc(names[zone]||zone.replaceAll('_',' '))}</option>`).join('')}</select></label></div>
+      <p class="schedule-hint" data-local-time></p>
+      <details class="schedule-exceptions">
+        <summary>Сразу вне рабочего времени <span data-rule-count></span></summary>
+        <p class="muted">Достаточно одного совпадения. Остальные события подождут до начала смены. Уведомления придут только по включённым ниже каналам.</p>
+        <div>${Object.entries(info.notices.exceptions).map(([id,title])=>`<label><input type="checkbox" name="immediate" value="${esc(id)}" ${values.immediate.includes(id)?'checked':''}>${esc(title)}</label>`).join('')}</div>
+        <button type="button" class="delivery-link" data-clear-rules>Отложить всё до начала смены</button>
+      </details>
+    </div><span class="schedule-status" role="status"></span>
+  </section>`;
+}
+function deliverySchedule(form) {
+  const f=form.elements;
+  return {enabled:f.scheduled.checked,immediate:[...form.querySelectorAll('[name=immediate]:checked')].map(el=>el.value),zone:f.zone.value,days:[...form.querySelectorAll('[name=weekdays]:checked')].map(el=>Number(el.value)),start:f.starts.value,end:f.ends.value};
+}
+function paintSchedule(form) {
+  const schedule=deliverySchedule(form);
+  const fields=form.querySelector('[data-schedule-fields]');
+  fields.hidden=!schedule.enabled;
+  form.querySelector('[data-rule-count]').textContent=schedule.immediate.length?`Выбрано · ${schedule.immediate.length}`:'Без исключений';
+  for (const child of fields.querySelectorAll('input,select')) child.disabled=!schedule.enabled;
+  const overnight=schedule.start>schedule.end;
+  const problem=!schedule.enabled?'':!schedule.days.length?'Выберите хотя бы один рабочий день.':schedule.start===schedule.end?'Начало и конец смены должны различаться.':'';
+  form.querySelector('[data-schedule-note]').textContent=schedule.enabled?
+    'В начале смены придёт одна сводка непрочитанного за ночь и выходные в каждом выбранном канале. История доступна всегда.':
+    'Без ограничений по дням и времени. Включите расписание, чтобы получать сводку в начале смены.';
+  const local=form.querySelector('[data-local-time]');
+  local.classList.toggle('schedule-error',!!problem);
+  let clock='';
+  try {clock=new Intl.DateTimeFormat('ru-RU',{timeZone:schedule.zone,weekday:'short',hour:'2-digit',minute:'2-digit'}).format(new Date());} catch {}
+  local.textContent=problem||[clock?'Сейчас в выбранном часовом поясе '+clock:'',overnight?'Смена завершится на следующий день. Выберите дни начала смены.':''].filter(Boolean).join(' · ');
+  return !problem;
+}
+async function loadNoticeSummary() {
+  const slot=document.querySelector('[data-notice-summary]');
+  if (!slot) return;
+  try {
+    const data=await api('/notice-summary');
+    if (!slot.isConnected) return;
+    if (!data.groups?.length) {slot.replaceChildren();return;}
+    const opened=slot.querySelector('details')?.open;
+    slot.innerHTML=`<details class="notice-brief" ${opened?'open':''}><summary>${esc(data.title)} · ${date(data.created_at)}</summary>
+      <div>${data.groups.map((g,i)=>`<button class="attention-row" data-brief-item="${i}"><span><strong>${esc(g.title)} · ${g.count}</strong><span>${esc(g.text)}</span></span>${icon('arrow',14)}</button>`).join('')}</div>
+      <button type="button" class="button small" data-dismiss-brief>Скрыть сводку</button></details>`;
+    slot.querySelectorAll('[data-brief-item]').forEach(button=>button.onclick=()=>{
+      const g=data.groups[Number(button.dataset.briefItem)];
+      if (g.target==='ticket') return openTicketChat(g.id);
+      if (g.target==='chat') return openChat(g.id);
+      document.querySelector(g.id==='balance_low'?'[data-nav="billing"]':'[data-nav="timesheet"]')?.click();
+    });
+    slot.querySelector('[data-dismiss-brief]').onclick=async()=>{
+      try {await api('/notice-summary?created_at='+encodeURIComponent(data.created_at),{method:'DELETE'});slot.replaceChildren();}
+      catch(error){showError(error);}
+    };
+  } catch(error) {if (slot.isConnected) slot.textContent=error.message;}
+}
+function deliveryMatrix(prefs) {
+  const items=Object.entries(prefs.groups).map(([id,title])=>`<div class="delivery-row">
+    <strong>${esc(title)}</strong>${Object.entries(deliveryColumns).map(([key,label])=>`
+      <label data-channel="${key}"><input type="checkbox" aria-label="${esc(title)} · ${label}" data-route="${id}" value="${key}" ${prefs.routes[id].includes(key)?'checked':''}><span>${label}</span></label>`).join('')}</div>`).join('');
+  return `    <div class="delivery-row delivery-header"><strong>Событие</strong>${Object.values(deliveryColumns).map(label=>`<span>${label}</span>`).join('')}</div>
+    ${items}
+`;
+}
+
+function renderStandardImpact(panel, result, profile){
+  const sections={changed:'Изменятся каналы',personal:'Сохранятся личные настройки',
+    suggested:'Изменятся только рекомендации',unchanged:'Без изменений по роли'};
+  const delta=(change,labels)=>[['added','+'],['removed','−']].map(([key,sign])=>
+    change[key]?.length?`${sign} ${change[key].map(id=>labels[id]).join(', ')}`:'').filter(Boolean).join(' · ');
+  const total=Object.values(result.people).reduce((n,list)=>n+list.length,0);
+  panel.innerHTML=`<strong>Кого затронет изменение</strong>
+    <p class="muted">${total?'Учитываются активные пользователи и все их роли. Отправка зависит от подключённых каналов.':'Сейчас у этой роли нет активных пользователей.'}</p>
+    ${total>5?'<input type="search" class="field" placeholder="Найти по имени или почте" aria-label="Поиск пользователей">':''}
+    ${Object.entries(sections).map(([key,title])=>{
+      const list=result.people[key];
+      if(!list.length&&key!=='changed'&&key!=='personal')return '';
+      if(!list.length)return `<div class="impact-empty">${title} · 0</div>`;
+      return `<details data-impact="${key}" ${key==='changed'||total<=5?'open':''}>
+        <summary>${title} · <span>${list.length}</span></summary>
+        <div class="impact-list">${list.map(person=>`<div data-person>
+          <strong>${esc(person.name)}</strong> <small>${esc(person.email)} · ${esc(person.profile)}</small>
+          ${Object.entries(person.routes).map(([id,change])=>`<div>${esc(profile.groups[id])} · ${esc(delta(change,deliveryColumns))}</div>`).join('')}
+          ${person.immediate.added?`<div>При включении расписания · ${esc(delta(person.immediate,profile.exceptions))}</div>`:''}
+        </div>`).join('')}</div>
+      </details>`;
+    }).join('')}`;
+  const search=panel.querySelector('input');
+  if(search){
+    search.onchange=e=>e.stopPropagation();
+    search.onkeydown=e=>{if(e.key==='Enter')e.preventDefault();};
+    search.oninput=()=>{
+      const q=search.value.trim().toLowerCase();
+      for(const section of panel.querySelectorAll('details')){
+        let matches=0;
+        for(const row of section.querySelectorAll('[data-person]')){
+          row.hidden=!row.textContent.toLowerCase().includes(q);
+          if(!row.hidden)matches++;
+        }
+        section.querySelector('summary span').textContent=matches;
+        section.open=!!matches;
+      }
+    };
+  }
+}
+
+function bindStandardEditor(info){
+  const box=document.querySelector('#standard-editor');
+  if(!box)return;
+  const slot=box.querySelector('[data-standards]');
+  let profiles, role, dirty=false, busy=false;
+  async function load(){
+    if(!box.open||profiles||busy)return;
+    busy=true;
+    slot.textContent='Загружаем настройки ролей…';
+    try {
+      profiles=await api('/notification-profiles');
+      role=Object.keys(profiles)[0];
+      draw();
+    } catch(error){slot.textContent=error.message;}
+    finally {busy=false;}
+  }
+  box.ontoggle=load;
+  function draw(){
+    const profile=profiles[role];
+    slot.innerHTML=`<p class="muted">Стандарт действует для пользователей без сохранённых настроек. При совмещении ролей каналы и исключения объединяются. Личные настройки, время работы и подключения сохраняются.</p>
+      <label class="standard-role">Роль<select class="field" name="standardRole">${Object.entries(profiles).map(([id,p])=>`<option value="${esc(id)}" ${id===role?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label>
+      <form class="delivery-form">
+        ${deliveryMatrix(profile)}
+        <details class="schedule-exceptions">
+          <summary>Сразу вне рабочего времени <span></span></summary>
+          <p class="muted">Эти исключения предлагаются при включении расписания. Действуют только отмеченные выше каналы.</p>
+          <div>${Object.entries(profile.exceptions).map(([key,title])=>`<label><input type="checkbox" name="standardImmediate" value="${esc(key)}" ${profile.immediate.includes(key)?'checked':''}>${esc(title)}</label>`).join('')}</div>
+        </details>
+        <section class="standard-impact" hidden></section>
+        <div class="delivery-tools"><button class="button primary small" type="submit" disabled>Сохранить стандарт</button>
+          <button type="button" class="button small" data-reset>Исходные настройки</button>
+          <button type="button" class="delivery-link" data-cancel>Отменить правки</button>
+          <span role="status"></span></div>
+      </form>`;
+    const select=slot.querySelector('select'), form=slot.querySelector('form');
+    const status=form.querySelector('[role=status]'), submit=form.querySelector('[type=submit]');
+    const routes=[...form.querySelectorAll('[data-route]')], exceptions=[...form.querySelectorAll('[name=standardImmediate]')];
+    const count=()=>form.querySelector('summary span').textContent='Выбрано · '+exceptions.filter(el=>el.checked).length;
+    count();
+    select.onchange=()=>{
+      if(dirty&&!confirm('Отменить несохранённые изменения и открыть другую роль?')){select.value=role;return;}
+      dirty=false;role=select.value;draw();
+    };
+    const panel=form.querySelector('.standard-impact');
+    const draftStandard=()=>{
+      const data={revision:profile.revision,immediate:exceptions.filter(el=>el.checked).map(el=>el.value),
+        routes:Object.fromEntries(Object.keys(profile.groups).map(k=>[k,routes.filter(el=>el.dataset.route===k&&el.checked).map(el=>el.value)]))};
+      return data;
+    };
+    let preview, timer, version=0;
+    function refreshImpact(){
+      preview=null;
+      submit.disabled=true;
+      const current=++version;
+      clearTimeout(timer);
+      panel.hidden=false;
+      panel.textContent='Проверяем, у кого изменятся настройки…';
+      status.textContent='';
+      timer=setTimeout(async()=>{
+        if(!panel.isConnected)return;
+        try{
+          const result=await api('/notification-profiles/'+role+'/preview',{method:'POST',body:JSON.stringify(draftStandard())});
+          if(current!==version||!panel.isConnected)return;
+          if(!result.modified){
+            dirty=false;
+            panel.textContent='Настройки совпадают с действующим стандартом.';
+            return;
+          }
+          renderStandardImpact(panel,result,profile);
+          preview=result.preview;
+          submit.disabled=false;
+          if(!status.textContent)status.textContent='Проверьте изменения перед сохранением';
+        }catch(error){
+          if(current!==version)return;
+          panel.innerHTML=`<p>${esc(error.message)}</p><button type="button" class="delivery-link">Повторить проверку</button>`;
+          panel.querySelector('button').onclick=refreshImpact;
+        }
+      },250);
+    }
+    form.onchange=()=>{dirty=true;count();refreshImpact();};
+    form.querySelector('[data-cancel]').onclick=()=>{dirty=false;draw();};
+    form.querySelector('[data-reset]').onclick=()=>{
+      routes.forEach(el=>el.checked=profile.original.routes[el.dataset.route].includes(el.value));
+      exceptions.forEach(el=>el.checked=profile.original.immediate.includes(el.value));
+      form.onchange();
+    };
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if(busy||!dirty)return;
+      if(!preview)return;
+      const data={...draftStandard(),preview};
+      busy=true;
+      const controls=slot.querySelectorAll('input,button,select');
+      controls.forEach(el=>el.disabled=true);
+      try{
+        const result=await api('/notification-profiles/'+role,{method:'PUT',body:JSON.stringify(data)});
+        profiles[role]=result.standard;
+        preview=null;
+        panel.hidden=true;
+        panel.replaceChildren();
+        dirty=false;
+        if(!box.isConnected)return;
+        if(role==='admin'){
+          info.notices=result.personal;
+          document.querySelector('#delivery-form').outerHTML=deliveryOptions(info);
+          bindDeliveryOptions(info);
+        }
+        status.textContent='Стандарт сохранён · '+profile.name;
+      }catch(error){
+        refreshImpact();
+        status.textContent=error.message;
+      }finally{busy=false;controls.forEach(el=>el.disabled=false);submit.disabled=!dirty||!preview;}
+    };
+  }
+}
+
+function deliveryOptions(info) {
+  const prefs=info.notices;
+  const connected=new Set(info.links.filter(l=>l.enabled).map(l=>l.provider));
+  const mail=prefs.email_mode==='smtp'?'SMTP настроен':prefs.email_mode==='file'?'Тестовая почта · только файлы':'Сервер не настроен';
+  const switches = ['email','telegram','max'].map(key=>{
+    const checked=key==='email'?prefs.email_enabled:[key,'both'].includes(prefs.bot_channel);
+    const blocked=key!=='email' && !connected.has(key);
+    return `<label class="delivery-master"><input type="checkbox" data-master="${key}" ${checked?'checked':''} ${blocked?'disabled':''}>
+      <span>${deliveryColumns[key]}<small>${key==='email'?esc(prefs.email)+' · '+mail:blocked?'Подключите ниже':'Аккаунт привязан'}</small></span></label>`;
+  }).join('');
+  return `<form class="panel content delivery-form" id="delivery-form">
+    <h2>Уведомления по заявкам и чатам</h2>
+    <p class="muted">Отметьте события для каждого канала. Серые столбцы пока не активны. Вся история сохраняется в центре коммуникаций.</p>
+    <section class="notice-profile">
+      <div class="notice-profile-head"><strong>Ваш профиль · ${esc(prefs.profile.name)}</strong><span data-profile-state></span></div>
+      <p>Все события видны в кабинете. Можно изменить любую отметку ниже. Расписание и подключения сохранятся.</p>
+      <details><summary>Что входит в профиль</summary>
+        ${Object.entries(deliveryColumns).map(([key,title])=>`<p><b>${title}</b> · ${esc(Object.keys(prefs.groups).filter(k=>prefs.profile.routes[k].includes(key)).map(k=>prefs.groups[k]).join(', ')||'Нет событий')}</p>`).join('')}
+        <p><b>Вне рабочего времени</b> · ${esc(prefs.profile.immediate.map(k=>prefs.exceptions[k]).join(', ')||'Всё до начала смены')}</p>
+      </details>
+      <div class="delivery-tools">
+        <button type="button" class="button small" data-role-apply>Применить профиль</button>
+        <button type="button" class="delivery-link" data-role-undo hidden>Отменить применение</button>
+      </div>
+      <small class="muted">Профиль заменит отметки событий и исключения из расписания. Изменения вступят в силу после сохранения.</small>
+    </section>
+    ${scheduleEditor(info)}
+    <div class="delivery-masters">${switches}</div>
+    ${prefs.local_only?'<p class="delivery-warning">Локальный режим. Напоминания приходят только в кабинет. Выбор каналов сохранится для подключения.</p>':''}
+    <div class="delivery-tools"><button type="button" class="button small" data-preset="reminders">Только напоминания</button>
+    <button type="button" class="button small" data-preset="all">Все события</button>
+    <button type="button" class="button small" data-preset="none">Снять все отметки</button></div>
+    ${deliveryMatrix(prefs)}
+    <p class="muted">«В кабинете» управляет всплывающими уведомлениями и звуком. Push требует подписки на устройстве. Письма отправляются, если событие ещё не прочитано. <button class="delivery-link" type="button" data-open-profile>Push и ежемесячная сводка</button></p>
+    <div class="delivery-tools"><button type="submit" class="button primary">Сохранить настройки</button><span data-delivery-status role="status"></span></div>
+  </form>`;
+}
+function bindDeliveryOptions(info) {
+  const form=document.querySelector('#delivery-form');
+  const status=form.querySelector('[data-delivery-status]');
+  const note=text=>{status.textContent=text;form.querySelector('.schedule-status').textContent=text;};
+  const fields=[...form.querySelectorAll('[data-route]')];
+  const profile=info.notices.profile;
+  const exceptions=[...form.querySelectorAll('[name=immediate]')];
+  const undo=form.querySelector('[data-role-undo]');
+  const master=key=>form.querySelector(`[data-master="${key}"]`);
+  const update=()=>{
+    const same=fields.every(el=>el.checked===profile.routes[el.dataset.route].includes(el.value));
+    const exact=exceptions.every(el=>el.checked===profile.immediate.includes(el.value));
+    form.querySelector('[data-profile-state]').textContent=!same?'Личные настройки':
+      exact?'По профилю':form.elements.scheduled.checked?'Свои исключения':'Каналы по профилю';
+    for (const input of fields) {
+      const control=master(input.value);
+      input.parentElement.classList.toggle('channel-inactive',Boolean(control && (!control.checked || control.disabled)));
+    }
+  };
+  const draft=()=>{
+    const routes=Object.fromEntries(Object.keys(info.notices.groups).map(k=>[k,fields.filter(el=>el.dataset.route===k&&el.checked).map(el=>el.value)]));
+    const selected=['telegram','max'].filter(key=>master(key).checked);
+    const schedule=deliverySchedule(form);
+    if(!schedule.enabled && (!schedule.days.length || !schedule.start || !schedule.end || schedule.start===schedule.end)){
+      Object.assign(schedule,info.notices.schedule,{enabled:false});
+    }
+    return {routes,schedule,email_enabled:master('email').checked,bot_channel:selected.length===2?'both':selected[0]||'off'};
+  };
+  if (info.draft) {
+    for (const input of fields) input.checked=info.draft.routes[input.dataset.route].includes(input.value);
+    for (const key of ['email','telegram','max']) master(key).checked=key==='email'?info.draft.email_enabled:[key,'both'].includes(info.draft.bot_channel);
+    status.textContent='Есть несохранённые изменения';
+  }
+  update();
+  paintSchedule(form);
+  form.onchange=()=>{update();paintSchedule(form);info.draft=draft();note('Есть несохранённые изменения');};
+  const applyProfile=({routes,immediate})=>{
+    fields.forEach(el=>el.checked=routes[el.dataset.route].includes(el.value));
+    exceptions.forEach(el=>el.checked=immediate.includes(el.value));
+    form.onchange();
+  };
+  let previous;
+  form.querySelector('[data-role-apply]').onclick=()=>{
+    const data=draft();
+    previous={routes:data.routes,immediate:data.schedule.immediate};
+    applyProfile(profile);
+    undo.hidden=false;
+    note('Профиль применён. Проверьте настройки и сохраните.');
+  };
+  undo.onclick=()=>{
+    applyProfile(previous);
+    undo.hidden=true;
+    note('Применение профиля отменено');
+  };
+  form.querySelector('[data-clear-rules]').onclick=()=>{
+    form.querySelectorAll('[name=immediate]').forEach(input=>input.checked=false);
+    form.onchange();
+  };
+  form.querySelectorAll('[data-days]').forEach(button=>button.onclick=()=>{
+    form.querySelectorAll('[name=weekdays]').forEach(input=>input.checked=Number(input.value)<Number(button.dataset.days));
+    form.onchange();
+  });
+  form.querySelectorAll('[data-preset]').forEach(button=>button.onclick=()=>{
+    const preset=button.dataset.preset;
+    fields.forEach(input=>input.checked=preset==='all'||(preset==='reminders'&&['replies','approvals','escalations'].includes(input.dataset.route)));
+    form.onchange();
+  });
+  form.querySelector('[data-open-profile]').onclick=()=>setView('profile');
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if (!paintSchedule(form)) {form.querySelector('.schedule-box').scrollIntoView({block:'center'});return;}
+    const buttons=form.querySelectorAll('[type=submit]');
+    const data=draft();
+    buttons.forEach(b=>b.disabled=true);
+    try {
+      const saved=await api('/notification-preferences',{method:'PUT',body:JSON.stringify(data)});
+      info.notices=saved;info.channel=saved.bot_channel;
+      if(JSON.stringify(data)===JSON.stringify(draft())) {
+        delete info.draft;
+        undo.hidden=true;
+        note('Настройки сохранены');
+      }
+    } catch (error) {note(error.message);}
+    finally {buttons.forEach(b=>b.disabled=false);}
+  };
+}
+async function openMessengers(){
+  const nav=beginNavigation();
+  delayedLoading('Уведомления','list');
+  try {
+    const [bots,notices]=await Promise.all([api('/bots'),api('/notification-preferences')]);
+    if(!isNavigationCurrent(nav)) return;
+    state.bots={...bots,notices};state.view='messengers';state.error='';render();
+  } catch(error){if(isNavigationCurrent(nav))showError(error);}
+}
 function renderMessengers(){
   const info=state.bots;
   if(!info)return;
@@ -3049,14 +4668,15 @@ function renderMessengers(){
   const cards=info.providers.map(p=>{
     const link=info.links.find(l=>l.provider===p.provider);
     const pairing=state.pairings?.[p.provider];
-    return `<section class="panel content messenger-card"><div class="messenger-header"><h2>${labels[p.provider]}</h2><span class="badge ${link?'working':'waiting'}">${link?'Подключён':p.configured?'Доступен':'Не настроен'}</span></div><p>${link?`Подключён: <strong>${esc(link.display_name)}</strong>. ${link.enabled?'Аккаунт связан с кабинетом.':'Доставка остановлена. Откройте бота и отправьте /start.'}`:p.configured?'Заявки и переписка в вашем мессенджере.':'Бот пока не настроен. После подключения администратором здесь появится кнопка.'}</p>${link?`<button class="button" data-unlink="${p.provider}">Отключить ${labels[p.provider]}</button>`:p.configured?`<button class="button primary" data-pair="${p.provider}">${pairing?'Получить новый код':'Подключить '+labels[p.provider]}</button>`:''}${pairing?`<div class="form"><p>1. <a href="${esc(pairing.url)}" target="_blank" rel="noopener noreferrer">Откройте бота</a> и отправьте ему команду ниже. Она действует 10 минут.</p><label>Команда подключения<input class="field" readonly value="${esc(pairing.command)}" aria-label="Команда подключения ${labels[p.provider]}"></label><p>2. Бот пришлёт код подтверждения. Введите его здесь, чтобы завершить подключение.</p></div>`:''}${!link&&p.configured&&(pairing||info.pending.some(x=>x.provider===p.provider))?`<form class="form" style="margin-top:18px" data-confirm="${p.provider}"><label>Код подтверждения из бота<input class="field" name="code" required minlength="6" maxlength="6" pattern="[a-fA-F0-9]{6}" autocomplete="off" placeholder="6 символов"></label><button class="button">Подтвердить подключение</button></form>`:''}</section>`;
+    return `<section class="panel content messenger-card"><div class="messenger-header"><h2>${labels[p.provider]}</h2><span class="badge ${link?'working':'waiting'}">${link?'Подключён':p.configured?'Доступен':'Не настроен'}</span></div><p>${link?`Подключён: <strong>${esc(link.display_name)}</strong>. ${link.enabled?'Аккаунт связан с кабинетом.':'Доставка остановлена. Откройте бота и отправьте /start.'}`:p.configured?'Заявки и переписка в вашем мессенджере.':'Бот пока не настроен. Выбор событий можно сохранить заранее.'}</p>${link?`<button class="button" data-unlink="${p.provider}">Отключить ${labels[p.provider]}</button>`:p.configured?`<button class="button primary" data-pair="${p.provider}">${pairing?'Получить новый код':'Подключить '+labels[p.provider]}</button>`:''}${pairing?`<div class="form"><p>1. <a href="${esc(pairing.url)}" target="_blank" rel="noopener noreferrer">Откройте бота</a> и отправьте ему команду ниже. Она действует 10 минут.</p><label>Команда подключения<input class="field" readonly value="${esc(pairing.command)}" aria-label="Команда подключения ${labels[p.provider]}"></label><p>2. Бот пришлёт код подтверждения. Введите его здесь, чтобы завершить подключение.</p></div>`:''}${!link&&p.configured&&(pairing||info.pending.some(x=>x.provider===p.provider))?`<form class="form" style="margin-top:18px" data-confirm="${p.provider}"><label>Код подтверждения из бота<input class="field" name="code" required minlength="6" maxlength="6" pattern="[a-fA-F0-9]{6}" autocomplete="off" placeholder="6 символов"></label><button class="button">Подтвердить подключение</button></form>`:''}</section>`;
   }).join('');
-  const available=new Set(info.links.map(l=>l.provider));
-  shell('Мессенджеры','',`<p class="muted">Подключите ботов к этому кабинету. Заявки и история переписки будут общими для сайта, Telegram и MAX.</p><div class="detail-grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))">${cards}</div><section class="panel content" style="margin-top:18px"><h2>Куда отправлять уведомления</h2><form class="form" id="bot-preferences"><label>Канал<select class="field" name="channel">${Object.entries(labels).map(([key,label])=>`<option value="${key}" ${key===info.channel?'selected':''} ${key==='both'?available.size<2?'disabled':'':key!=='off'&&!available.has(key)?'disabled':''}>${label}</option>`).join('')}</select></label><p class="muted">Уведомления внутри кабинета сохраняются при любом выборе.</p><button class="button primary">Сохранить</button><span id="bot-saved" role="status"></span></form></section>`);
+  shell('Уведомления и мессенджеры','',`${state.user.role==='admin'?'<details class="panel content" id="standard-editor"><summary>Стандарты уведомлений по ролям</summary><div data-standards></div></details>':''}${deliveryOptions(info)}<h2>Подключение мессенджеров</h2><div class="detail-grid" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))">${cards}</div>`);
+  bindDeliveryOptions(info);
+  bindStandardEditor(info);
   document.querySelectorAll('[data-pair]').forEach(button=>button.onclick=async()=>{button.disabled=true;try{const p=button.dataset.pair;const pairing=await api(`/bots/${p}/pairing`,{method:'POST'});state.pairings={...state.pairings,[p]:pairing};state.error='';renderMessengers();}catch(error){showError(error);}});
   document.querySelectorAll('[data-confirm]').forEach(form=>form.onsubmit=async event=>{event.preventDefault();form.querySelector('button').disabled=true;try{const p=form.dataset.confirm;await api(`/bots/${p}/confirm`,{method:'POST',body:JSON.stringify(Object.fromEntries(new FormData(form)))});if(state.pairings)delete state.pairings[p];await openMessengers();}catch(error){showError(error);}});
   document.querySelectorAll('[data-unlink]').forEach(button=>button.onclick=async()=>{const p=button.dataset.unlink;if(!confirm(`Отключить ${labels[p]} от кабинета? Доступ бота и доставка уведомлений прекратятся.`))return;button.disabled=true;try{await api(`/bots/${p}`,{method:'DELETE'});if(state.pairings)delete state.pairings[p];await openMessengers();}catch(error){showError(error);}});
-  document.querySelector('#bot-preferences').onsubmit=async event=>{event.preventDefault();const form=event.target;form.querySelector('button').disabled=true;try{await api('/bots/preferences',{method:'PUT',body:JSON.stringify(Object.fromEntries(new FormData(form)))});state.bots.channel=form.elements.channel.value;document.querySelector('#bot-saved').textContent='Настройки сохранены';}catch(error){showError(error);}finally{form.querySelector('button').disabled=false;}};
+
 }
 function renderCredentials(){
   app.innerHTML = `<main class="auth-main"><section class="auth-card"><h1>Замените временные данные</h1><p class="lead">Укажите свой email и новый пароль. После сохранения откроется кабинет вашей компании.</p>${notice()}<form class="form" id="credentials-form"><label>Ваш email<input class="field" name="email" type="email" autocomplete="email" required maxlength="254"></label><label>Временный пароль<input class="field" name="current_password" type="password" autocomplete="current-password" required minlength="8" maxlength="128"></label><label>Новый пароль<input class="field" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128"></label><label>Повторите новый пароль<input class="field" name="confirm_password" type="password" autocomplete="new-password" required minlength="8" maxlength="128"></label><button class="button primary">Сохранить и открыть кабинет</button></form><button class="button" id="credentials-logout" type="button">Выйти</button></section></main>`;
@@ -3305,7 +4925,7 @@ function renderKb() {
   const filtered = q ? articles.filter(a => a.title.toLowerCase().includes(q) || a.content.toLowerCase().includes(q)) : articles;
 
   const cards = filtered.map(a => `
-    <article class="kb-card" data-read-article="${a.id}">
+    <article class="kb-card" tabindex="0" role="button" data-read-article="${a.id}">
       <div class="kb-card-head">
         <span class="kb-cat-badge">${esc(a.category_name)}</span>
         ${a.is_internal ? '<span class="kb-internal-badge">Только для команды</span>' : ''}
@@ -3324,7 +4944,7 @@ function renderKb() {
   const body = `
     <div class="kb-topbar">
       <div class="kb-search-wrap">
-        <input class="field" id="kb-search-input" type="search" placeholder="Поиск по статьям и инструкциям..." value="${esc(state.kbSearch || '')}">
+        <input class="field" id="kb-search-input" aria-label="Поиск по статьям и инструкциям" type="search" placeholder="Поиск по базе знаний" value="${esc(state.kbSearch || '')}">
       </div>
     </div>
     <div class="kb-cat-chips">${chips}</div>
@@ -3344,11 +4964,22 @@ function renderKb() {
     btn.onclick = async () => {
       const cat = btn.dataset.kbCat === 'all' ? null : Number(btn.dataset.kbCat);
       state.kbActiveCategory = cat;
-      state.kbArticles = await api('/kb/articles' + (cat ? `?category_id=${cat}` : ''));
-      renderKb();
+      try {
+        const articles = await api('/kb/articles' + (cat ? `?category_id=${cat}` : ''));
+        if (state.kbActiveCategory !== cat) return;
+        state.kbArticles = articles;
+        renderKb();
+      } catch (err) { showError(err); }
     };
   });
 
+  document.querySelector('.kb-grid').addEventListener('keydown', event => {
+    const card = event.target.closest('[data-read-article]');
+    if (card && ['Enter',' '].includes(event.key)) {
+      event.preventDefault();
+      card.click();
+    }
+  });
   const searchInput = document.querySelector('#kb-search-input');
   if (searchInput) {
     searchInput.oninput = (e) => {
@@ -3358,7 +4989,7 @@ function renderKb() {
       const container = document.querySelector('.kb-grid');
       if (container) {
         container.innerHTML = list.map(a => `
-          <article class="kb-card" data-read-article="${a.id}">
+          <article class="kb-card" tabindex="0" role="button" data-read-article="${a.id}">
             <div class="kb-card-head">
               <span class="kb-cat-badge">${esc(a.category_name)}</span>
               ${a.is_internal ? '<span class="kb-internal-badge">Только для команды</span>' : ''}
@@ -3387,7 +5018,7 @@ function renderKbReader() {
   const a = state.kbReadingArticle;
   const staff = state.user.role !== 'customer';
   const actions = `
-    <div style="display:flex;gap:8px">
+    <div class="kb-actions">
       <button class="button" id="kb-back-btn">← Все статьи</button>
       ${staff ? `<button class="button" id="kb-edit-btn">Редактировать</button><button class="button" id="kb-delete-btn" style="color:var(--late)">Удалить</button>` : ''}
     </div>
@@ -3400,7 +5031,6 @@ function renderKbReader() {
         <small class="muted" style="margin-left:auto">${date(a.updated_at)} · ${a.views_count} ${plural(a.views_count,['просмотр','просмотра','просмотров'])}</small>
       </div>
       <section class="panel content">
-        <h1 style="font-size:24px;font-weight:800;margin-bottom:16px">${esc(a.title)}</h1>
         <div class="kb-reader-body">${esc(a.content)}</div>
         <div class="kb-feedback-box" id="kb-feedback-box">
           <div>
@@ -3416,6 +5046,7 @@ function renderKbReader() {
     </div>
   `;
   shell(a.title, actions, body);
+  window.scrollTo({top:0, behavior:'instant'});
   document.querySelector('#kb-back-btn')?.addEventListener('click', () => {
     state.kbReadingArticle = null;
     openKb();
@@ -3616,7 +5247,7 @@ function renderWebhooks() {
     const fd = new FormData(e.target);
     const checkedEvents = fd.getAll('events');
     if (!checkedEvents.length) {
-      alert('Выберите хотя бы одно событие для подписки');
+      toast('Выберите хотя бы одно событие для подписки', 'error');
       return;
     }
     const data = {
@@ -3724,16 +5355,30 @@ function formatRuDate(isoStr) {
   return d.toLocaleDateString('ru-RU');
 }
 
-async function openBilling() {
+async function openBilling(options = {}) {
   if (!billingOn()) { setView(state.user.role === 'customer' ? 'tickets' : 'tasks'); return; }
   setView('billing');
   syncRoute();
   try {
-    state.billing = await api('/billing/overview');
-    if (state.user.role !== 'customer') {
-      state.billingClients = await api('/billing/clients');
+    const navigation = navigationSnapshot();
+    const [overview, clients] = await Promise.all([
+      api('/billing/overview'),
+      state.user.role === 'customer' ? [] : api('/billing/clients')
+    ]);
+    if (!isNavigationCurrent(navigation)) return;
+    if (overview.invoices_total > overview.invoices.length) {
+      const pending = await api('/billing/invoices?status=issued');
+      if (!isNavigationCurrent(navigation)) return;
+      const seen = new Set(overview.invoices.map(doc => doc.id));
+      overview.invoices.push(...pending.filter(doc => !seen.has(doc.id)));
     }
+    state.billing = overview;
+    state.billingClients = clients;
     renderBilling();
+    if (options.ticketId) await openActModal(options.key, options.ticketId);
+    if (options.topUp && state.user.role === 'customer') {
+      openCustomerInvoiceModal(-state.billing.available_rub);
+    }
   } catch(err) {
     showError(err);
   }
@@ -3747,7 +5392,10 @@ function renderBilling() {
   const b = state.billing || {};
   const clients = staff ? (b.clients || state.billingClients || []) : [];
   const rub = value => `${(value || 0).toLocaleString('ru-RU')} ₽`;
-  const kpi = (label, value, hint, cls = '') => `<div class="billing-kpi ${cls}"><span class="billing-kpi-label">${label}</span><strong class="billing-kpi-value">${value}</strong><span class="billing-kpi-hint">${hint}</span></div>`;
+  const kpi = (label, value, hint, cls = '', target = '') => {
+    const tag = target ? 'button' : 'div';
+    return `<${tag} class="billing-kpi ${cls}" ${target ? `type="button" data-billing-jump="${target}"` : ''}><span class="billing-kpi-label">${label}${target ? ' ↘' : ''}</span><strong class="billing-kpi-value">${value}</strong><span class="billing-kpi-hint">${hint}</span></${tag}>`;
+  };
   const allDocs = b.invoices || b.recent_documents || [];
   const issuedDocs = allDocs.filter(d => d.status === 'issued' && d.doc_type === 'invoice');
   let totalUnbilled = 0;
@@ -3757,13 +5405,20 @@ function renderBilling() {
     const totalPaid = b.total_paid_rub ?? b.total_paid_rub_month ?? 0;
     totalUnbilled = b.total_unbilled_minutes ?? clients.reduce((acc, c) => acc + (c.unbilled_minutes || c.unbilled_done_minutes || 0), 0);
     const totalClients = clients.length || b.total_clients || 0;
-    const withDebt = clients.filter(c => (c.balance_minutes || 0) < 0).length || b.clients_with_debt || 0;
-    const withDeposit = clients.filter(c => (c.balance_minutes || 0) > 0).length || b.clients_with_positive_balance || 0;
-    const debtRub = clients.reduce((acc,c)=>acc+Math.min(0,c.deposit_balance_rub||0),0);
-    kpis = `<div class="billing-kpi-grid">${kpi('Оплаченные счета', rub(totalPaid), 'Оплаченные счета клиентов', 'positive')}${kpi('Готово к актированию', hours(totalUnbilled), 'Задачи и сопровождение без акта')}${kpi('Ожидают оплаты', rub(issuedDocs.reduce((acc, d) => acc + (d.total_rub || 0), 0)), `${issuedDocs.length} ${plural(issuedDocs.length, ['счёт', 'счёта', 'счетов'])} · ${totalClients} ${plural(totalClients, ['клиент', 'клиента', 'клиентов'])}, ${withDeposit} с депозитом`)}${kpi('Баланс в минусе', `${withDebt} ${plural(withDebt, ['клиент', 'клиента', 'клиентов'])}`, withDebt ? `Суммарно −${rub(Math.abs(debtRub))}` : 'Все балансы в норме', withDebt ? 'danger' : '')}</div>`;
+    const deposit = c => c.deposit_balance_rub ?? c.balance_rub ?? 0;
+    const withDebt = clients.filter(c => deposit(c) < 0).length;
+    const withDeposit = clients.filter(c => deposit(c) > 0).length;
+    const debtRub = clients.reduce((acc,c)=>acc+Math.min(0,deposit(c)),0);
+    kpis = `<div class="billing-kpi-grid">${kpi('Оплаченные счета', rub(totalPaid), 'Оплаченные счета клиентов', 'positive')}${kpi('Готово к актированию', hours(totalUnbilled), 'Задачи и сопровождение без акта', '', 'unbilled')}${kpi('Ожидают оплаты', rub(issuedDocs.reduce((acc, d) => acc + (d.total_rub || 0), 0)), `${issuedDocs.length} ${plural(issuedDocs.length, ['счёт', 'счёта', 'счетов'])} · ${totalClients} ${plural(totalClients, ['клиент', 'клиента', 'клиентов'])}, ${withDeposit} с депозитом`, '', 'issued')}${kpi('Баланс в минусе', `${withDebt} ${plural(withDebt, ['клиент', 'клиента', 'клиентов'])}`, withDebt ? `Суммарно −${rub(Math.abs(debtRub))}` : 'Все балансы в норме', withDebt ? 'danger' : '', 'debt')}</div>`;
   } else {
     const balance = b.balance_rub ?? b.deposit_balance_rub ?? 0;
-    kpis = `<div class="billing-kpi-grid">${kpi('Баланс депозита', rub(balance), 'Деньги на вашем счёте', balance < 0 ? 'danger' : 'positive')}${kpi('Доступно', rub(b.available_rub), 'Баланс за вычетом резерва')}${kpi('Зарезервировано', rub(b.held_rub), 'Под согласованную стоимость работ')}${kpi('Ожидают оплаты', rub(issuedDocs.reduce((sum,d)=>sum+d.total_rub,0)), 'Выставленные счета')}</div><p class="muted">При согласовании стоимость резервируется. При формировании акта сумма списывается с депозита, а резерв снимается.</p>`;
+    const held = b.held_rub ?? 0;
+    const avail = b.available_rub ?? (balance - held);
+    const unbilledRub = b.unbilled_rub ?? 0;
+    const debtBanner = balance < 0
+      ? `<div class="billing-formula danger"><span><strong>Баланс в минусе:</strong> ${rub(balance)} − резерв ${rub(held)} = доступно ${rub(avail)}${unbilledRub > 0 ? ` · без акта: ${rub(unbilledRub)}` : ''}</span><button type="button" class="button small primary" id="btn-pay-debt">Пополнить на ${rub(Math.abs(balance))}</button></div>`
+      : `<div class="billing-formula"><span><strong>Как считается баланс:</strong> депозит ${rub(balance)} − резерв ${rub(held)} = доступно ${rub(avail)}${unbilledRub > 0 ? ` · выполнено без акта: ${rub(unbilledRub)} (спишется при закрытии периода)` : ''}</span></div>`;
+    kpis = `<div class="billing-kpi-grid">${kpi('Баланс депозита', rub(balance), 'Деньги на вашем счёте', balance < 0 ? 'danger' : 'positive', 'tx')}${kpi('Доступно', rub(avail), 'Баланс за вычетом резерва', avail < 0 ? 'danger' : '')}${kpi('Зарезервировано', rub(held), 'Под согласованную стоимость работ')}${kpi('Ожидают оплаты', rub(issuedDocs.reduce((sum,d)=>sum+d.total_rub,0)), 'Выставленные счета', '', 'issued')}</div>${debtBanner}`;
   }
 
   const actions = !canManage && staff ? '' : staff
@@ -3775,6 +5430,11 @@ function renderBilling() {
   const tabButton = (key, label, count) => `<button class="billing-tab ${activeTab === key ? 'active' : ''}" data-tab="${key}" role="tab" aria-selected="${activeTab === key}">${label}${count !== undefined ? ` <i>${count}</i>` : ''}</button>`;
   const tabs = `<div class="billing-tabs" role="tablist" aria-label="Разделы биллинга">${tabButton('docs', 'Счета и акты', allDocs.length)}${staff ? tabButton('clients', 'Клиенты и тарифы', clients.length) : ''}${staff ? tabButton('service', 'Сопровождение', (b.service_entries || []).length) : ''}${tabButton('tx', 'История операций')}</div>`;
 
+  const q = (state.billingSearch || '').trim().toLocaleLowerCase('ru-RU');
+  const clientFilter = state.billingClientFilter || '';
+  const searchInput = (placeholder) => `<input type="search" class="field compact billing-search-input" id="billing-search" value="${esc(state.billingSearch || '')}" placeholder="${placeholder}" aria-label="${placeholder}">`;
+  const clientChip = clientFilter ? `<button type="button" class="billing-filter-pill active" id="billing-clear-client" title="Сбросить фильтр по клиенту">Клиент: ${esc(clientFilter)} ×</button>` : '';
+
   let content = '';
   if (activeTab === 'docs') {
     let docs = allDocs;
@@ -3782,9 +5442,12 @@ function renderBilling() {
     if (filter === 'invoice') docs = docs.filter(d => d.doc_type === 'invoice');
     else if (filter === 'act') docs = docs.filter(d => d.doc_type === 'act');
     else if (filter === 'issued') docs = docs.filter(d => d.status === 'issued'&&d.doc_type==='invoice');
+    else if (filter === 'unsigned') docs = docs.filter(d => d.doc_type === 'act' && d.status === 'issued' && !d.signed_at);
     else if (filter === 'paid') docs = docs.filter(d => d.status === 'paid'||(d.signed_at&&d.status!=='cancelled'));
+    if (clientFilter) docs = docs.filter(d => (d.organization_name || d.customer_name || d.client_name || '') === clientFilter);
+    if (q) docs = docs.filter(d => `${d.number || ''} ${d.organization_name || ''} ${d.customer_name || ''} ${d.client_name || ''} ${d.total_rub || ''}`.toLocaleLowerCase('ru-RU').includes(q));
     const pill = (key, label) => `<button class="billing-filter-pill ${filter === key ? 'active' : ''}" data-filter="${key}" aria-pressed="${filter === key}">${label}</button>`;
-    const filterBar = `<div class="billing-filter-bar">${pill('all', 'Все документы')}${pill('invoice', 'Счета')}${pill('act', 'Акты')}${pill('issued', 'Ожидают оплаты')}${pill('paid', 'Оплаченные / подписанные')}</div>`;
+    const filterBar = `<div class="billing-filter-bar">${pill('all', 'Все документы')}${pill('invoice', 'Счета')}${pill('act', 'Акты')}${pill('issued', 'Ожидают оплаты')}${pill('unsigned', 'На подписании')}${pill('paid', 'Оплаченные / подписанные')}${clientChip}<div class="billing-filter-tools">${searchInput(staff ? 'Поиск: номер, клиент, сумма' : 'Поиск: номер или сумма')}<button type="button" class="button small" id="billing-export-csv" ${docs.length ? '' : 'disabled'}>Экспорт CSV</button></div></div>`;
     const statusPill = (doc) => {
       if (doc.doc_type==='act'&&doc.signed_at&&doc.status!=='cancelled')return '<span class="billing-status paid">Подписан</span>';
       if (doc.status === 'paid') return `<span class="billing-status paid">${doc.doc_type === 'act' ? 'Подписан' : 'Оплачен'}</span>`;
@@ -3795,30 +5458,43 @@ function renderBilling() {
       const typeBadge = d.doc_type === 'act' ? '<span class="billing-doc-pill act">Акт</span>' : '<span class="billing-doc-pill invoice">Счёт</span>';
       const clientName = d.organization_name || d.customer_name || d.client_name || 'Клиент';
       const period = d.period_start && d.period_end ? `${formatRuDate(d.period_start)} – ${formatRuDate(d.period_end)}` : '';
-      let actionButtons = `<a href="/api/billing/invoices/${d.id}/print" target="_blank" rel="noopener" class="button small" aria-label="Печатная форма ${esc(d.number)}" title="Печатная форма / PDF">${icon('print', 15)}</a>`;
-      if (canManage && d.status === 'issued') actionButtons = `${d.doc_type==='act'?(d.signed_at?'':`<button class="button small" data-mark-signed="${d.id}">Подтвердить подписание</button>`):`<button class="button small" data-mark-paid="${d.id}">Подтвердить оплату</button>`}${actionButtons}<button class="button small danger" data-mark-cancel="${d.id}" aria-label="Аннулировать ${esc(d.number)}" title="Аннулировать документ">✕</button>`;
+      let actionButtons = `<a href="/api/billing/invoices/${d.id}/print" target="_blank" rel="noopener" class="button small" aria-label="Печатная форма ${esc(d.number)}" title="Печатная форма / PDF">${icon('print', 15)}${staff ? '' : 'Открыть / PDF'}</a>`;
+      if (canManage && d.status === 'issued') actionButtons = `${d.doc_type==='act'?(d.signed_at?'':`<button class="button small" data-mark-signed="${d.id}">Подтвердить подписание</button>`):`<button class="button small" data-mark-paid="${d.id}" data-receipt="${esc(d.number)} · ${rub(d.total_rub)}">Подтвердить оплату</button>`}${actionButtons}<button class="button small danger" data-mark-cancel="${d.id}" aria-label="Аннулировать ${esc(d.number)}" title="Аннулировать документ">✕</button>`;
       if (!staff && d.status === 'issued' && d.doc_type === 'invoice') actionButtons = `<span class="muted">Оплатите по реквизитам счёта. Менеджер подтвердит поступление.</span>${actionButtons}`;
       return `<tr><td><div class="doc-cell">${typeBadge}<div><strong>№ ${esc(d.number)}</strong><small>${period ? 'за ' + period : 'от ' + formatRuDate(d.created_at)}</small></div></div></td>${staff ? `<td><strong>${esc(clientName)}</strong></td>` : ''}${staff ? `<td class="num">${hours(d.total_minutes)}</td>` : ''}<td class="num"><strong>${rub(d.total_rub)}</strong></td><td>${statusPill(d)}</td><td><div class="billing-actions">${actionButtons}</div></td></tr>`;
     }).join('');
     content = `${filterBar}${docs.length ? `<div class="table-scroll"><table class="billing-table"><thead><tr><th>Документ</th>${staff ? '<th>Клиент</th>' : ''}${staff ? '<th class="num">Объём</th>' : ''}<th class="num">Сумма</th><th>Статус</th><th><span class="visually-hidden">Действия</span></th></tr></thead><tbody>${docRows}</tbody></table></div>` : '<div class="empty"><strong>Документов нет</strong>По выбранному фильтру ничего не найдено.</div>'}`;
   } else if (activeTab === 'clients' && staff) {
-    const clientRows = clients.map(c => {
+    const cFilter = state.billingClientSubfilter || 'all';
+    let filteredClients = clients;
+    if (cFilter === 'debt') filteredClients = filteredClients.filter(c => (c.deposit_balance_rub ?? c.balance_rub ?? 0) < 0);
+    else if (cFilter === 'unbilled') filteredClients = filteredClients.filter(c => (c.unbilled_minutes ?? c.unbilled_done_minutes ?? 0) > 0);
+    if (q) filteredClients = filteredClients.filter(c => `${c.name || ''} ${c.inn || ''} ${c.legal_address || ''}`.toLocaleLowerCase('ru-RU').includes(q));
+    const cPill = (key, label) => `<button class="billing-filter-pill ${cFilter === key ? 'active' : ''}" data-client-subfilter="${key}">${label}</button>`;
+    const clientBar = `<div class="billing-filter-bar">${cPill('all', 'Все клиенты')}${cPill('debt', 'С долгом')}${cPill('unbilled', 'Готово к акту')}<div class="billing-filter-tools">${searchInput('Поиск по клиенту или ИНН')}</div></div>`;
+    const clientRows = filteredClients.map(c => {
       const balance = c.balance_minutes || 0;
       return `<tr><td><strong>${esc(c.name)}</strong><div class="billing-client-meta">${c.client_type === 'org' || ['org','organization'].includes(c.client_type) ? 'Организация' : 'Физлицо / прямой клиент'}</div></td><td><div>${c.inn ? `ИНН: ${esc(c.inn)}` : '<span class="muted">ИНН не указан</span>'}</div>${c.legal_address ? `<div class="billing-client-meta">${esc(c.legal_address)}</div>` : ''}</td><td class="num"><strong>${(c.hourly_rate_rub || 3000).toLocaleString('ru-RU')} ₽/ч</strong></td><td class="num"><strong style="color:${balance < 0 ? 'var(--late)' : 'var(--ink)'}">${rub(c.deposit_balance_rub ?? c.balance_rub)}</strong><div class="billing-client-meta">Резерв: ${rub(c.held_rub)} · доступно: ${rub(c.available_rub)}</div></td><td class="num"><strong>${hours(c.unbilled_minutes ?? c.unbilled_done_minutes ?? 0)}</strong></td><td><div class="billing-actions">${canManage?`<button class="button small" data-edit-client="${c.client_type}:${c.client_id}">Реквизиты</button><button class="button small" data-deposit-client="${c.client_type}:${c.client_id}">Пополнить</button><button class="button small primary" data-act-client="${c.client_type}:${c.client_id}">+ Акт</button>`:'Только просмотр'}</div></td></tr>`;
     }).join('');
-    content = `<div class="table-scroll"><table class="billing-table"><thead><tr><th>Клиент</th><th>Реквизиты</th><th class="num">Ставка</th><th class="num">Депозит</th><th class="num">К актированию</th><th><span class="visually-hidden">Управление</span></th></tr></thead><tbody>${clientRows || '<tr><td colspan="6"><div class="empty"><strong>Клиентов пока нет</strong></div></td></tr>'}</tbody></table></div>`;
+    content = `${clientBar}<div class="table-scroll"><table class="billing-table"><thead><tr><th>Клиент</th><th>Реквизиты</th><th class="num">Ставка</th><th class="num">Депозит</th><th class="num">К актированию</th><th><span class="visually-hidden">Управление</span></th></tr></thead><tbody>${clientRows || '<tr><td colspan="6"><div class="empty"><strong>Клиентов не найдено</strong></div></td></tr>'}</tbody></table></div>`;
   } else if (activeTab === 'service' && staff) {
     const entries = b.service_entries || [];
     const intro = 'Переписка, созвоны и встречи с клиентами. Клиент их не видит: в акте записи без акта сворачиваются в строку «Консультационное сопровождение и координация работ» по ставке клиента. Вносить время можно в общем чате клиента или в карточке заявки.';
     content = `<div class="content"><p class="muted" style="margin-top:0">${intro}</p>${entries.length ? entries.map(e => serviceEntryItem(e, { showClient: true, canDelete: e.author_id === state.user.id || isDispatcher() })).join('') : '<div class="empty"><strong>Записей пока нет</strong>Время на коммуникацию появится здесь.</div>'}</div>`;
   } else {
-    const txs = b.transactions || b.recent_transactions || [];
+    let txs = b.transactions || b.recent_transactions || [];
+    const txType = state.billingTxType || 'all';
+    if (txType !== 'all') txs = txs.filter(t => (t.tx_type || 'deposit') === txType);
+    if (clientFilter) txs = txs.filter(t => (t.organization_name || t.customer_name || t.client_name || '') === clientFilter);
+    if (q) txs = txs.filter(t => `${t.organization_name || ''} ${t.customer_name || ''} ${t.client_name || ''} ${t.description || ''} ${t.amount_rub || ''}`.toLocaleLowerCase('ru-RU').includes(q));
+    const txPill = (key, label) => `<button class="billing-filter-pill ${txType === key ? 'active' : ''}" data-tx-type="${key}">${label}</button>`;
+    const txBar = `<div class="billing-filter-bar">${txPill('all', 'Все операции')}${txPill('deposit', 'Пополнения')}${txPill('charge', 'Списания')}${txPill('refund', 'Возвраты')}${clientChip}<div class="billing-filter-tools">${searchInput('Поиск по основанию или клиенту')}<button type="button" class="button small" id="billing-export-csv" ${txs.length ? '' : 'disabled'}>Экспорт CSV</button></div></div>`;
     const txRows = txs.map(t => {
       const kind = t.tx_type === 'charge' ? ['charge', 'Списание'] : t.tx_type === 'refund' ? ['refund', 'Возврат'] : ['deposit', 'Пополнение'];
       const clientName = t.organization_name || t.customer_name || t.client_name || 'Клиент';
       return `<tr><td>${date(t.created_at)}</td>${staff ? `<td><strong>${esc(clientName)}</strong></td>` : ''}<td><span class="billing-tx-badge ${kind[0]}">${kind[1]}</span></td>${staff ? `<td class="num"><strong style="color:${t.minutes > 0 ? 'var(--accent-ink)' : t.minutes < 0 ? 'var(--late)' : 'inherit'}">${t.minutes > 0 ? '+' : ''}${hours(t.minutes)}</strong></td>` : ''}<td class="num"><strong>${rub(t.amount_rub)}</strong></td><td>${esc(t.description || '—')}</td><td><small class="muted">${esc(t.created_by_name || 'Система')}</small></td></tr>`;
     }).join('');
-    content = txs.length ? `<div class="table-scroll"><table class="billing-table"><thead><tr><th>Дата</th>${staff ? '<th>Клиент</th>' : ''}<th>Операция</th>${staff ? '<th class="num">Объём</th>' : ''}<th class="num">Сумма</th><th>Основание</th><th>Автор</th></tr></thead><tbody>${txRows}</tbody></table></div>` : '<div class="empty"><strong>Операций пока нет</strong>Пополнения и списания денег появятся здесь.</div>';
+    content = `${txBar}${txs.length ? `<div class="table-scroll"><table class="billing-table"><thead><tr><th>Дата</th>${staff ? '<th>Клиент</th>' : ''}<th>Операция</th>${staff ? '<th class="num">Объём</th>' : ''}<th class="num">Сумма</th><th>Основание</th><th>Автор</th></tr></thead><tbody>${txRows}</tbody></table></div>` : '<div class="empty"><strong>Операций не найдено</strong>Попробуйте сбросить фильтры или изменить запрос.</div>'}`;
   }
 
   let side = '';
@@ -3827,13 +5503,15 @@ function renderBilling() {
     const balanceRows = clients.slice().sort((x, y) => (y.deposit_balance_rub || 0) - (x.deposit_balance_rub || 0)).map(c => {
       const m = c.deposit_balance_rub || 0;
       const width = Math.abs(m) / maxBalance * 100;
-      return `<div class="balance-row"><span title="${esc(c.name)}">${esc(c.name)}</span><strong class="${m < 0 ? 'neg' : m > 0 ? 'pos' : ''}">${m > 0 ? '+' : m < 0 ? '−' : ''}${rub(Math.abs(m))}</strong><div class="balance-track" aria-hidden="true"><div>${m < 0 ? `<i class="neg" style="width:${width}%"></i>` : ''}</div><div>${m > 0 ? `<i class="pos" style="width:${width}%"></i>` : ''}</div></div></div>`;
+      const active = clientFilter === c.name ? ' is-selected' : '';
+      return `<button type="button" class="balance-row balance-row-btn${active}" data-filter-client="${esc(c.name)}" title="Фильтровать документы и операции по клиенту ${esc(c.name)}"><span>${esc(c.name)}</span><strong class="${m < 0 ? 'neg' : m > 0 ? 'pos' : ''}">${m > 0 ? '+' : m < 0 ? '−' : ''}${rub(Math.abs(m))}</strong><div class="balance-track" aria-hidden="true"><div>${m < 0 ? `<i class="neg" style="width:${width}%"></i>` : ''}</div><div>${m > 0 ? `<i class="pos" style="width:${width}%"></i>` : ''}</div></div></button>`;
     }).join('');
-    side = `<div class="context-stack"><section class="panel content"><div class="card-head"><h2>Балансы клиентов</h2><span class="muted">рубли депозита</span></div>${balanceRows || '<p class="muted">Клиентов пока нет.</p>'}</section>${canManage&&totalUnbilled > 0 ? `<section class="focus-panel"><span class="focus-overline">Пора закрыть период</span><h2>${hours(totalUnbilled)} выполнено без акта</h2><p>Сформируйте акт, чтобы списать согласованную стоимость с депозита клиента.</p><div class="focus-actions"><button class="button on-dark" id="btn-close-period">Сформировать акт</button></div></section>` : ''}</div>`;
+    side = `<div class="context-stack"><section class="panel content"><div class="card-head"><h2>Балансы клиентов</h2><span class="muted">клик — фильтр</span></div>${balanceRows || '<p class="muted">Клиентов пока нет.</p>'}</section>${canManage&&totalUnbilled > 0 ? `<section class="focus-panel"><span class="focus-overline">Пора закрыть период</span><h2>${hours(totalUnbilled)} выполнено без акта</h2><p>Сформируйте акт, чтобы списать согласованную стоимость с депозита клиента.</p><div class="focus-actions"><button class="button on-dark" id="btn-close-period">Сформировать акт</button></div></section>` : ''}</div>`;
   }
 
+  const history = b.has_historical_work ? '<a class="button primary" href="#reconciliation">Сверка по реестрам</a>' : '';
   const month = new Date().toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
-  shell('Биллинг и счета', actions, `${kpis}<div class="${staff ? 'split billing-split' : ''}"><section class="panel">${tabs}${content}</section>${side}</div><div id="billing-modal-slot"></div>`, { kicker: month.charAt(0).toUpperCase() + month.slice(1) });
+  shell('Биллинг и счета', history + actions, `${kpis}<div class="${staff ? 'split billing-split' : ''}"><section class="panel">${tabs}${content}</section>${side}</div><div id="billing-modal-slot"></div>`, { kicker: month.charAt(0).toUpperCase() + month.slice(1) });
 
   attachBillingHandlers();
   bindWorkspaceTabs();
@@ -3900,46 +5578,122 @@ function prepareBillingTables() {
 function attachBillingHandlers() {
   document.querySelector('#btn-company-profile')?.addEventListener('click', openCompanyProfile);
   prepareBillingTables();
+  document.querySelectorAll('[data-billing-jump]').forEach(btn => {
+    btn.onclick = () => {
+      const key = btn.dataset.billingJump;
+      state.billingSearch = state.billingClientFilter = '';
+      state.billingTab = key === 'issued' ? 'docs' : key === 'tx' ? 'tx' : 'clients';
+      if (state.billingTab === 'docs') state.billingFilter = key;
+      if (state.billingTab === 'clients') state.billingClientSubfilter = key;
+      if (state.billingTab === 'tx') state.billingTxType = 'all';
+      renderBilling();
+      const tab = document.querySelector('.billing-tab.active');
+      queueMicrotask(() => {
+        if (!tab?.isConnected) return;
+        tab.focus({preventScroll:true});
+        tab.scrollIntoView({block:'start', inline:'nearest', behavior:'instant'});
+      });
+    };
+  });
   document.querySelectorAll('.billing-tab').forEach(btn => {
     btn.onclick = () => {
+      if (state.billingTab !== btn.dataset.tab) state.billingSearch = '';
       state.billingTab = btn.dataset.tab;
       renderBilling();
     };
   });
 
-  document.querySelectorAll('.billing-filter-pill').forEach(btn => {
+  document.querySelectorAll('.billing-filter-pill[data-filter]').forEach(btn => {
     btn.onclick = () => {
       state.billingFilter = btn.dataset.filter;
       renderBilling();
     };
   });
+  document.querySelectorAll('[data-client-subfilter]').forEach(btn => {
+    btn.onclick = () => {
+      state.billingClientSubfilter = btn.dataset.clientSubfilter;
+      renderBilling();
+    };
+  });
+  document.querySelectorAll('[data-tx-type]').forEach(btn => {
+    btn.onclick = () => {
+      state.billingTxType = btn.dataset.txType;
+      renderBilling();
+    };
+  });
+  document.querySelectorAll('[data-filter-client]').forEach(btn => {
+    btn.onclick = () => {
+      const name = btn.dataset.filterClient;
+      state.billingSearch = '';
+      state.billingClientFilter = state.billingClientFilter === name ? '' : name;
+      if (state.billingTab === 'clients' || state.billingTab === 'service') state.billingTab = 'docs';
+      renderBilling();
+    };
+  });
+  document.querySelector('#billing-clear-client')?.addEventListener('click', () => {
+    state.billingClientFilter = '';
+    renderBilling();
+  });
+  document.querySelector('#billing-search')?.addEventListener('input', e => {
+    const pos = e.target.selectionStart;
+    state.billingSearch = e.target.value;
+    renderBilling();
+    const next = document.querySelector('#billing-search');
+    if (next) { next.focus(); if (pos != null) next.setSelectionRange(pos, pos); }
+  });
+  document.querySelector('#btn-pay-debt')?.addEventListener('click', () => {
+    openCustomerInvoiceModal(-(state.billing.balance_rub ?? state.billing.deposit_balance_rub));
+  });
+  document.querySelector('#billing-export-csv')?.addEventListener('click', () => {
+    const table = document.querySelector('.billing-table');
+    if (!table) return;
+    const rows = [...table.querySelectorAll('tr')].map(tr =>
+      [...tr.children].slice(0, -1).map(cell => `"${cell.innerText.replace(/\s+/g, ' ').trim().replace(/"/g, '""')}"`).join(';')
+    );
+    const blob = new Blob(['\ufeff' + rows.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `billing-${state.billingTab || 'docs'}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
 
-  document.querySelectorAll('[data-mark-signed]').forEach(button=>button.onclick=async()=>{if(!confirm('Отметить, что акт подписан сторонами?'))return;try{await api(`/billing/invoices/${button.dataset.markSigned}/status`,{method:'PATCH',body:JSON.stringify({status:'signed'})});await openBilling();}catch(error){showError(error);}});
+  document.querySelectorAll('[data-mark-signed]').forEach(button => button.onclick = async () => {
+    if (button.dataset.confirm !== '1') { button.dataset.confirm = '1'; button.textContent = 'Точно подписан?'; return; }
+    button.disabled = true;
+    try { await api(`/billing/invoices/${button.dataset.markSigned}/status`, { method: 'PATCH', body: JSON.stringify({ status: 'signed' }) }); toast('Акт отмечен как подписанный'); await openBilling(); }
+    catch (error) { showError(error); button.disabled = false; }
+  });
   document.querySelectorAll('[data-mark-paid]').forEach(btn => {
     btn.onclick = async () => {
-      if(!confirm('Подтвердить фактическое поступление денег по этому счёту? Сумма будет зачислена клиенту.'))return;
+      if (btn.dataset.confirm !== '1') { btn.dataset.confirm = '1'; btn.textContent = `Подтверждаю поступление · ${btn.dataset.receipt}`; return; }
+      btn.disabled = true;
       const id = Number(btn.dataset.markPaid);
       try {
         await api(`/billing/invoices/${id}/status`, {
           method: 'PATCH',
           body: JSON.stringify({ status: 'paid' })
         });
+        toast(`Оплата подтверждена · ${btn.dataset.receipt}`);
         await openBilling();
       } catch(err) {
         showError(err);
+        btn.disabled = false;
       }
     };
   });
 
   document.querySelectorAll('[data-mark-cancel]').forEach(btn => {
     btn.onclick = async () => {
-      if (!confirm('Аннулировать этот документ? Если это акт, списанная сумма будет возвращена на баланс клиента.')) return;
+      if (btn.dataset.confirm !== '1') { btn.dataset.confirm = '1'; btn.textContent = 'Аннулировать?'; return; }
+      btn.disabled = true;
       const id = Number(btn.dataset.markCancel);
       try {
         await api(`/billing/invoices/${id}/status`, {
           method: 'PATCH',
           body: JSON.stringify({ status: 'cancelled' })
         });
+        toast('Документ аннулирован');
         await openBilling();
       } catch(err) {
         showError(err);
@@ -3973,10 +5727,11 @@ function attachBillingHandlers() {
   });
 }
 
-async function openActModal(preselectedKey = '') {
+async function openActModal(preselectedKey = '', ticketId = null) {
   const slot = document.querySelector('#billing-modal-slot');
   if (!slot) return;
-  const clients = state.billingClients || [];
+  const clients = (state.billingClients || []).filter(c => !ticketId || `${c.client_type}:${c.client_id}` === preselectedKey);
+  if (ticketId && !clients.length) return showError(new Error('Клиент заявки недоступен для выставления акта.'));
 
   slot.innerHTML = `
     <div class="billing-modal-backdrop" id="billing-modal">
@@ -3988,7 +5743,7 @@ async function openActModal(preselectedKey = '') {
         <form id="act-form" class="form">
           <label>Клиент
             <select class="field" name="client_key" id="act-client-select" required>
-              <option value="">-- Выберите организацию или клиента --</option>
+              ${ticketId ? '' : '<option value="">-- Выберите организацию или клиента --</option>'}
               ${clients.map(c => `
                 <option value="${c.client_type}:${c.client_id}" ${preselectedKey === `${c.client_type}:${c.client_id}` ? 'selected' : ''}>
                   ${esc(c.name)} (${['org','organization'].includes(c.client_type) ? 'Организация' : 'Физлицо'}, ставка ${c.hourly_rate_rub} ₽/ч)
@@ -4027,10 +5782,12 @@ async function openActModal(preselectedKey = '') {
   const totalsBar = slot.querySelector('#act-totals-bar');
   const submitBtn = slot.querySelector('#act-submit-btn');
 
-  let currentTickets = [];
-  let currentServices = [];
+  let loadVersion = 0;
 
   async function loadTickets(key) {
+    const version = ++loadVersion;
+    submitBtn.disabled = true;
+    totalsBar.textContent = '';
     if (!key) {
       ticketsBox.innerHTML = '<div class="muted">Выберите клиента</div>';
       submitBtn.disabled = true;
@@ -4039,10 +5796,19 @@ async function openActModal(preselectedKey = '') {
     const [cType, cId] = key.split(':');
     ticketsBox.innerHTML = skeletonLines(3);
     try {
-      [currentTickets, currentServices] = await Promise.all([
+      let [currentTickets, currentServices] = await Promise.all([
         api(`/billing/unbilled-tickets?client_type=${cType}&client_id=${cId}`),
-        api(`/service-entries?client_type=${cType}&client_id=${cId}&unbilled=true`)
+        ticketId ? [] : api(`/service-entries?client_type=${cType}&client_id=${cId}&unbilled=true`)
       ]);
+      if (version !== loadVersion || !select.isConnected) return;
+      if (ticketId) {
+        currentTickets = currentTickets.filter(ticket => ticket.id === ticketId);
+        if (!currentTickets.length) {
+          ticketsBox.textContent = `Заявка №${ticketId} больше недоступна для актирования. Обновите заявку и проверьте её статус.`;
+          submitBtn.disabled = true;
+          return;
+        }
+      }
       if (!currentTickets.length && !currentServices.length) {
         ticketsBox.innerHTML = '<div class="muted">У этого клиента нет завершённых заявок и часов сопровождения без акта.</div>';
         submitBtn.disabled = true;
@@ -4063,13 +5829,15 @@ async function openActModal(preselectedKey = '') {
               </label>
             </div>`).join('')}
         ${currentTickets.map(t => {
-          const mins = t.actual_minutes || t.approved_minutes || 0;
+          const mins = t.approved_minutes || 0;
           return `
             <div class="billing-ticket-item">
-              <input type="checkbox" class="act-ticket-cb" value="${t.id}" data-mins="${mins}" data-rub="${t.cost_rub}" checked id="act-cb-${t.id}">
+              <input type="checkbox" class="act-ticket-cb" value="${t.id}" data-mins="${mins}" data-rub="${t.cost_rub}" ${t.status === 'closed' || ticketId ? 'checked' : ''} id="act-cb-${t.id}">
               <label for="act-cb-${t.id}">
-                <span><strong>№${t.id}</strong>: ${esc(t.title)}</span>
-                <strong>${hours(mins)}</strong>
+                <span><strong>№${t.id}</strong> · ${esc(t.title)}
+                  <small style="display:block">${t.status === 'done' ? 'На проверке у клиента' : 'Закрыта'} · ${hours(mins)}</small>
+                </span>
+                <strong>${t.cost_rub.toLocaleString('ru-RU')} ₽</strong>
               </label>
             </div>
           `;
@@ -4084,6 +5852,7 @@ async function openActModal(preselectedKey = '') {
       });
       recalc();
     } catch(err) {
+      if (version !== loadVersion || !select.isConnected) return;
       ticketsBox.innerHTML = `<div class="muted" style="color:var(--late)">Ошибка: ${esc(err.message)}</div>`;
     }
   }
@@ -4095,6 +5864,12 @@ async function openActModal(preselectedKey = '') {
     const client = clients.find(x => x.client_type === cType && x.client_id === Number(cId));
     const rate = client ? client.hourly_rate_rub : 3000;
     const checked = Array.from(slot.querySelectorAll('.act-ticket-cb:checked,.act-service-cb:checked'));
+    const all = slot.querySelector('#act-select-all');
+    if (all) {
+      const count = slot.querySelectorAll('.act-ticket-cb,.act-service-cb').length;
+      all.checked = checked.length === count;
+      all.indeterminate = checked.length > 0 && checked.length < count;
+    }
     const checkedTickets = slot.querySelectorAll('.act-ticket-cb:checked').length;
     let totalMins = 0;
     checked.forEach(cb => { totalMins += Number(cb.dataset.mins || 0); });
@@ -4129,9 +5904,7 @@ async function openActModal(preselectedKey = '') {
           service_entry_ids
         })
       });
-      slot.innerHTML = '';
-      await openBilling();
-      window.open(`/api/billing/invoices/${doc.id}/print`, '_blank');
+      await showCreatedDocument(slot, doc, form.get('client_key'));
     } catch(err) {
       showError(err);
       submitBtn.disabled = false;
@@ -4139,10 +5912,34 @@ async function openActModal(preselectedKey = '') {
   };
 }
 
-async function openInvoiceModal(preselectedKey = '') {
+async function showCreatedDocument(slot, doc, key) {
+  if (!slot.isConnected) return;
+  slot.replaceChildren();
+  Object.assign(state, {billingTab:'docs', billingFilter:'all', billingSearch:'', billingClientFilter:''});
+  await openBilling();
+  const tabs = document.querySelector('.billing-tabs');
+  if (!tabs || !state.billing?.invoices?.some(row => row.id === doc.id)) return;
+  const act = doc.doc_type === 'act';
+  const client = key && state.billingClients.find(c => `${c.client_type}:${c.client_id}` === key);
+  const amount = doc.total_rub.toLocaleString('ru-RU') + ' ₽';
+  const banner = document.createElement('section');
+  banner.className = 'billing-formula';
+  banner.tabIndex = -1;
+  banner.setAttribute('role','status');
+  banner.innerHTML = `<div><strong>${act ? 'Акт' : 'Счёт'} № ${esc(doc.number)} · ${amount}</strong>
+    <div>${client ? esc(client.name) + ' · ' : ''}${act ? 'Сумма списана с депозита.' : 'Счёт выставлен. Баланс изменится после подтверждения оплаты.'}</div></div>
+    <a class="button small" target="_blank" rel="noopener" href="/api/billing/invoices/${doc.id}/print">Открыть / PDF</a>
+    ${act && client && doc.total_rub > 0 ? '<button class="button small primary" id="invoice-from-act">Выставить счёт на сумму акта</button>' : ''}`;
+  tabs.before(banner);
+  banner.querySelector('#invoice-from-act')?.addEventListener('click', () => openInvoiceModal(key, doc));
+  banner.focus({preventScroll:true});
+  banner.scrollIntoView({block:'start'});
+}
+
+async function openInvoiceModal(preselectedKey = '', act = null) {
   const slot = document.querySelector('#billing-modal-slot');
   if (!slot) return;
-  const clients = state.billingClients || [];
+  const clients = state.billingClients.filter(c => !act || `${c.client_type}:${c.client_id}` === preselectedKey);
 
   slot.innerHTML = `
     <div class="billing-modal-backdrop" id="billing-modal">
@@ -4157,7 +5954,7 @@ async function openInvoiceModal(preselectedKey = '') {
               <option value="">-- Выберите организацию или клиента --</option>
               ${clients.map(c => `
                 <option value="${c.client_type}:${c.client_id}" ${preselectedKey === `${c.client_type}:${c.client_id}` ? 'selected' : ''}>
-                  ${esc(c.name)} (ставка ${c.hourly_rate_rub} ₽/ч, баланс ${(c.balance_hours ?? ((c.balance_minutes || 0) / 60)).toLocaleString('ru-RU', { maximumFractionDigits: 1 })} ч)
+                  ${esc(c.name)} (ставка ${c.hourly_rate_rub} ₽/ч, баланс ${(c.deposit_balance_rub ?? c.balance_rub ?? 0).toLocaleString('ru-RU')} ₽)
                 </option>
               `).join('')}
             </select>
@@ -4182,6 +5979,10 @@ async function openInvoiceModal(preselectedKey = '') {
   const select = slot.querySelector('#inv-client-select');
   const hoursInput = slot.querySelector('#inv-hours');
   const previewBar = slot.querySelector('#inv-preview-bar');
+  if (act) {
+    hoursInput.value = String(act.total_rub);
+    slot.querySelector('[name=notes]').value = `Пополнение депозита на сумму акта № ${act.number}`;
+  }
 
   function updateSum() {
     const key = select.value;
@@ -4216,9 +6017,7 @@ async function openInvoiceModal(preselectedKey = '') {
           notes: form.get('notes') || ''
         })
       });
-      slot.innerHTML = '';
-      await openBilling();
-      window.open(`/api/billing/invoices/${doc.id}/print`, '_blank');
+      await showCreatedDocument(slot, doc, form.get('client_key'));
     } catch(err) {
       showError(err);
     }
@@ -4369,21 +6168,35 @@ function openClientRateModal(c) {
   };
 }
 
-function openCustomerInvoiceModal() {
+function openCustomerInvoiceModal(amount = 0) {
   const slot = document.querySelector('#billing-modal-slot');
   if (!slot) return;
   const b = state.billing || {};
-  slot.innerHTML = `<div class="billing-modal-backdrop" id="billing-modal"><div class="billing-modal-card"><div class="billing-modal-head"><h2>Пополнение денежного депозита</h2><button class="billing-modal-close" id="modal-close" aria-label="Закрыть">&times;</button></div><form id="cust-invoice-form" class="form"><p>После подтверждения оплаты на депозит поступит указанная сумма в рублях. Создание счёта само по себе не пополняет баланс.</p><label>Сумма пополнения, ₽<input class="field" name="amount_rub" id="cust-amount" type="number" min="1" max="10000000" step="1" value="30000" required></label><p id="cust-inv-preview" role="status"></p><button class="button primary">Сформировать счёт</button></form></div></div>`;
+  slot.innerHTML = `<div class="billing-modal-backdrop" id="billing-modal"><div class="billing-modal-card"><div class="billing-modal-head"><h2>Пополнение денежного депозита</h2><button class="billing-modal-close" id="modal-close" aria-label="Закрыть">&times;</button></div><form id="cust-invoice-form" class="form"><p>После подтверждения оплаты на депозит поступит указанная сумма в рублях. Создание счёта само по себе не пополняет баланс.</p><label>Сумма пополнения, ₽<input class="field" name="amount_rub" id="cust-amount" type="number" min="1" max="10000000" step="1" placeholder="Введите сумму" required></label><p id="cust-inv-preview" role="status"></p><button class="button primary">Сформировать счёт</button></form></div></div>`;
   bindBillingDialog(slot);
   const input = slot.querySelector('#cust-amount');
+  if (Number.isSafeInteger(amount) && amount > 0) input.value = String(amount);
   const preview = slot.querySelector('#cust-inv-preview');
-  const update = () => { preview.textContent = input.validity.valid ? `На депозит после оплаты: ${Number(input.value).toLocaleString('ru-RU')} ₽` : 'Укажите целую сумму от 1 до 10 000 000 ₽'; };
+  const update = () => {
+    const amount = input.valueAsNumber;
+    preview.textContent = !input.value ? '' : input.validity.valid ? `После оплаты на депозит поступит ${amount.toLocaleString('ru-RU')} ₽.` : 'Укажите целую сумму от 1 до 10 000 000 ₽';
+    const pending = b.invoices?.find(d => d.doc_type === 'invoice' && d.status === 'issued' && d.total_rub === amount);
+    if (pending) {
+      const link = document.createElement('a');
+      link.href = `/api/billing/invoices/${pending.id}/print`;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.textContent = `Открыть счёт № ${pending.number}`;
+      preview.append(' На эту сумму уже есть неоплаченный счёт. ', link);
+    }
+    slot.querySelector('#cust-invoice-form button.primary').textContent = pending ? 'Создать ещё один счёт' : 'Сформировать счёт';
+  };
   input.addEventListener('input', update); update();
   slot.querySelector('#cust-invoice-form').onsubmit = async e => {
     e.preventDefault(); const button = e.target.querySelector('button'); button.disabled = true;
     try {
       const doc = await api('/billing/invoices', {method:'POST', body:JSON.stringify({doc_type:'invoice',client_type:b.client_type,client_id:b.client_id,amount_rub:Number(input.value),notes:'Пополнение денежного депозита'})});
-      slot.innerHTML=''; await openBilling(); toast(`Счёт ${doc.number} создан. Откройте его печатную форму в списке документов.`);
+      await showCreatedDocument(slot, doc, null);
     } catch(error) {showError(error); button.disabled=false;}
   };
 }
@@ -4396,10 +6209,13 @@ async function openHash(){
     const route=location.hash.slice(1).replace(/^\//, '');
     const guideMatch=route.match(/^guide(?:\/([a-z-]+))?$/);
     if(guideMatch){if(state.user.role!=='customer')return setView('tickets');state.guideTopic=guideMatch[1]||'start';state.view='guide';state.error='';render();return;}
+    const thread = route.match(/^task-chat\/(\d+)$/);
+    if (thread) return await openTaskChat(Number(thread[1]));
     const taskMatch=route.match(/^task\/(\d+)$/);if(taskMatch){if(state.user.role==='customer')return setView('tickets');return await TasksUI.open(Number(taskMatch[1]));}const match=route.match(/^(ticket|chat|ticket-chat)\/(\d+)$/);
     if(match?.[1]==='ticket-chat')return await openTicketChat(Number(match[2]));
     if(match)return await (match[1]==='ticket'?openTicket(Number(match[2])):openChat(Number(match[2])));
     if(route==='admin')return setView(state.user.role==='admin'?'admin':'tickets');
+    if(route==='reconciliation') return setView(state.user.role==='admin'?'reconciliation':'tickets');
     if(route==='payroll')return setView(state.user.role==='customer'?'tickets':'payroll');
     const loaders={messengers:openMessengers,analytics:openAnalytics,kb:openKb,webhooks:openWebhooks,billing:openBilling,specialists:openSpecialists};
     if(route==='webhooks'&&state.user.role!=='admin')return setView('tickets');
@@ -4407,8 +6223,167 @@ async function openHash(){
     if(loaders[route])return await loaders[route]();
     const views=['tasks','deals','meetings','tickets','queue','organizations','team','profile','new','notifications','chats','specialists','decisions','timesheet','recurring'];
     if(views.includes(route)&&!(['team','tasks','decisions','timesheet'].includes(route)&&state.user.role==='customer')&&!(route==='queue'&&state.user.role==='customer'))setView(route);
-    else setView(state.user.role==='customer'?'tickets':'tasks');
+    else if (state.view === 'dashboard' && (!route || route === 'dashboard')) renderDashboard();
+    else await openDashboard();
   }catch(error){showError(error);}finally{state.restoringRoute=false;}
+}
+
+function allocateRegistryWork(w,scope){
+  const dialog=document.createElement('dialog');
+  dialog.className='team-dialog settlement-editor';
+  dialog.setAttribute('aria-labelledby','allocation-title');
+  const candidates=scope.filter(t=>t.organization_id===w.organization_id);
+  const a=w.allocation;
+  const split=w.receipt_rub==null&&w.payout_cents==null;
+  const row=part=>`<div class="allocation-row">
+    <label>Заявка<select class="field" required><option value="">Выберите заявку</option>
+      ${candidates.map(t=>`<option value="${t.ticket_id}" ${part.ticket_id===t.ticket_id?'selected':''}>№${t.ticket_id} · ${esc(t.title)}</option>`).join('')}</select></label>
+    <label>Минуты<input class="field" type="number" required min="1" max="${a.minutes}" value="${part.minutes||''}"></label>
+    <button class="button small" type="button" data-remove>Убрать</button></div>`;
+  dialog.innerHTML=`<form class="team-dialog-form"><header class="team-dialog-head"><h2 id="allocation-title">Распределение работ · строка ${esc(w.source_row)}</h2></header>
+    <div class="team-dialog-body"><strong>${esc(w.client)} · ${esc(w.period)} · ${hours(a.minutes)}</strong>
+    <p>${esc(w.contractor)} · ${esc(w.note)}</p>
+    <p class="muted">Укажите минуты по заявкам этого клиента. Привязка влияет только на сверку. Исходная строка, счета и платежи сохранятся.</p>
+    <div data-parts>${(a.parts.length?a.parts:[{minutes:a.minutes}]).map(row).join('')}</div>
+    ${split&&candidates.length>1?'<button type="button" class="button small" data-add>+ Ещё заявка</button>':''}
+    ${a.parts.length?'<button type="button" class="delivery-link" data-unlink>Снять всю привязку</button>':''}
+    <p role="alert"></p></div>
+    <footer><strong aria-live="polite"></strong><button class="button" type="button" data-cancel>Отмена</button>
+    <button class="button primary">Сохранить</button></footer></form>`;
+  document.body.append(dialog);
+  const form=dialog.querySelector('form'), rows=form.querySelector('[data-parts]'), save=form.querySelector('.primary');
+  const error=form.querySelector('[role=alert]'), add=form.querySelector('[data-add]');
+  const parts=()=>[...rows.children].map(r=>({ticket_id:Number(r.querySelector('select').value),minutes:Number(r.querySelector('input').value)}));
+  const paint=()=>{
+    const list=parts(), rest=a.minutes-list.reduce((n,p)=>n+p.minutes,0);
+    const duplicate=new Set(list.map(p=>p.ticket_id)).size!==list.length;
+    form.querySelector('footer strong').textContent=duplicate?'Выберите разные заявки':rest>0?`Осталось ${rest} мин`:rest<0?`Лишних минут · ${-rest}`:`Распределено ${a.minutes} мин`;
+    save.disabled=duplicate||rest!==0||!form.checkValidity();
+    rows.querySelectorAll('button').forEach(b=>b.disabled=list.length===1);
+    if(add)add.disabled=list.length>=candidates.length;
+    return rest;
+  };
+  form.oninput=paint;
+  form.onchange=paint;
+  if(add)add.onclick=()=>{rows.insertAdjacentHTML('beforeend',row({minutes:Math.max(0,paint())}));paint();rows.lastElementChild.querySelector('select').focus();};
+  rows.onclick=e=>{if(e.target.closest('[data-remove]')){e.target.closest('.allocation-row').remove();paint();}};
+  const close=()=>dialog.close();
+  form.querySelector('[data-cancel]').onclick=close;
+  window.addEventListener('hashchange',close,{once:true});
+  dialog.onclose=()=>{window.removeEventListener('hashchange',close);dialog.remove();};
+  async function submit(list){
+    const nav=navigationSnapshot();
+    const controls=form.querySelectorAll('input,select,button');
+    controls.forEach(el=>el.disabled=true);
+    try{
+      await api('/billing/reconciliation/allocate',{method:'POST',body:JSON.stringify({source:w.source,source_row:w.source_row,revision:a.revision,parts:list})});
+    }catch(err){controls.forEach(el=>el.disabled=false);paint();error.textContent=err.message;return;}
+    close();
+    try{localStorage.setItem('billing-reconciliation-refresh',String(Date.now()));}catch{}
+    if(isNavigationCurrent(nav)){toast(list.length?'Работы распределены':'Привязка снята');await renderReconciliation();}
+  }
+  form.onsubmit=e=>{e.preventDefault();if(!save.disabled)submit(parts());};
+  form.querySelector('[data-unlink]')?.addEventListener('click',()=>{if(confirm('Вернуть всю строку в работы без привязки?'))submit([]);});
+  dialog.showModal();paint();
+}
+
+async function renderReconciliation() {
+  const prior = ['client','period','status'].map(key=>document.querySelector('#recon-'+key)?.value || '');
+  const title = 'Сверка по реестрам';
+  const actions = '<a class="button" href="#billing">Биллинг</a><a class="button" href="#payroll">Выплаты</a>';
+  shell(title, actions, skeleton('billing'));
+  const nav = navigationSnapshot();
+  let data;
+  try { data = await api('/billing/reconciliation'); }
+  catch (error) { if (isNavigationCurrent(nav)) showError(error); return; }
+  if (!isNavigationCurrent(nav)) return;
+  if (!data.scope.length && !data.work.length) return shell(title, actions, empty('Пока нет заявок', 'Создайте заявку, чтобы начать сверку.'));
+  const clients = [...new Set([...data.scope,...data.work].map(w => w.client))];
+  const byId = new Map(data.scope.map(t => [t.ticket_id, t]));
+  const money = n => n == null ? '—' : n.toLocaleString('ru-RU') + ' ₽';
+  const total = (a, key='minutes') => a.reduce((s,r) => s + (r[key] || 0), 0);
+  const sum = (a,key) => total(a.filter(r => r[key] === 1));
+  const link = t => t ? `<a href="#ticket/${t.ticket_id}">${esc(t.title)}</a>` : 'Без однозначной привязки';
+  const table = (labels,rows) => `<div class="table-scroll"><table class="billing-table"><thead><tr>${labels.map(l=>`<th>${l}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+  const line = cells => '<tr>'+cells.map(c=>`<td>${c}</td>`).join('')+'</tr>';
+  const periods = [...new Set(data.work.map(w=>w.period))];
+  const choices = values => values.map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join('');
+  shell(title, actions, `<section class="panel content">
+    <div class="row" style="flex-wrap:wrap;gap:12px">
+      <select class="field" aria-label="Клиент" id="recon-client" style="width:auto"><option value="">Все клиенты</option>${choices(clients)}</select>
+      <select class="field" aria-label="Период" id="recon-period" style="width:auto"><option value="">Все месяцы</option>${choices(periods)}</select>
+      <select class="field" aria-label="Подтверждение" id="recon-status" style="width:auto"><option value="">Все строки</option><option value="yes">Оплачено и выплачено</option><option value="check">Нужна сверка</option><option value="unlinked">Без заявки</option><option value="allocated">Распределено вручную</option><option value="unknown">Оплата или выплата не проверена</option><option value="debt">Клиент не оплатил</option><option value="payout">Не выплачено исполнителю</option></select>
+    </div><div class="delivery-tools" id="recon-queue"></div><p class="muted">Одна строка может попасть в несколько фильтров. «Не проверено» означает, что подтверждения нет. Нажмите «Расчёты», чтобы изменить статус, часы или суммы без перехода в заявку. Указанные суммы учитываются отдельно от счетов и платежей по депозиту.</p></section>
+    <div id="recon-results"></div>`, {kicker:'Биллинг · история работ'});
+  const client = document.querySelector('#recon-client');
+  const period = document.querySelector('#recon-period');
+  const status = document.querySelector('#recon-status');
+  const paint = () => {
+    const base=data.work.filter(w=>(!client.value||w.client===client.value)&&(!period.value||w.period===period.value));
+    const filters={yes:w=>w.client_paid&&w.contractor_paid,check:w=>!w.client_paid||!w.contractor_paid,
+      unlinked:w=>!w.ticket_id,allocated:w=>w.allocation?.parts.length,unknown:w=>w.client_paid==null||w.contractor_paid==null,
+      debt:w=>w.client_paid===0,payout:w=>w.contractor_paid===0};
+    const work=status.value?base.filter(filters[status.value]):base;
+    const queue=document.querySelector('#recon-queue');
+    queue.innerHTML=Object.entries({'':'Все строки',unlinked:'Без заявки',unknown:'Не проверено',debt:'Не оплачено',payout:'Не выплачено',allocated:'Распределено вручную'}).map(([id,label])=>{
+      const list=id?base.filter(filters[id]):base;
+      return `<button class="button small ${status.value===id?'primary':''}" aria-pressed="${status.value===id}" data-filter="${id}">${label} · ${list.length} · ${hours(total(list))}</button>`;
+    }).join('');
+    queue.onclick=e=>{const b=e.target.closest('[data-filter]');if(b){status.value=b.dataset.filter;paint();}};
+    const scope = data.scope.filter(t => !client.value || t.client===client.value);
+    const paid = sum(work,'client_paid'), out = sum(work,'contractor_paid');
+    const kpi = (label,value) => `<div class="billing-kpi"><span class="billing-kpi-label">${label}</span><strong class="billing-kpi-value">${hours(value)}</strong></div>`;
+    function breakdown(field,label) {
+      return table([label,'В таблице','Оплачено','Выплачено','Сверить','Получено, ₽','Выплата, USD'],[...new Set(work.map(w=>w[field]))].map(name=>{
+        const set = work.filter(w=>w[field]===name);
+        return line([esc(name), hours(total(set)),hours(sum(set,'client_paid')),hours(sum(set,'contractor_paid')),hours(total(set.filter(w=>!w.client_paid || !w.contractor_paid))),cash(set,'receipt_rub'),cash(set,'payout_cents')]);
+      }));
+    }
+    const cash = (rows,key) => rows.some(r=>r[key]!=null) ? (key==='receipt_rub'?money(total(rows,key)):settlementMoney(total(rows,key)/100,'$')) : '—';
+    const priced = scope.filter(t=>t.agreed_rub != null);
+    const proposed = scope.filter(t=>t.preliminary_rub != null);
+    const priceSummary = list => list.length ? money(total(list,list===priced?'agreed_rub':'preliminary_rub')) : 'нет суммы';
+    const tickets = scope.map(t=>{
+      const list = data.work.filter(w=>w.ticket_id===t.ticket_id);
+      const price = t.agreed_rub ?? t.preliminary_rub;
+      const delta = t.plan_minutes != null && list.length ? t.plan_minutes-total(list) : null;
+      const variance = delta == null ? '' : delta < 0 ? 'Сверх плана '+hours(-delta) : delta > 0 ? 'До плана '+hours(delta) : 'По плану';
+      return line([`${link(t)}<br><small>${esc(t.client)} · ${esc(statusNames[t.status])}${t.source_status ? '<br>В реестре · '+esc(t.source_status) : ''}</small>`,
+        t.plan_minutes!=null ? hours(t.plan_minutes)+(variance ? '<br><small>'+variance+'</small>' : '') : '—',
+        price == null ? '—' : money(price)+'<br><small>'+(t.agreed_rub!=null?'Согласовано':'Предварительно')+'</small>',
+        list.length ? hours(total(list)) : '—', list.length ? hours(sum(list,'client_paid')) : '—',
+        list.length ? hours(sum(list,'contractor_paid')) : '—',
+        cash(list,'receipt_rub'),cash(list,'payout_cents'),esc(t.note || '')]);
+    });
+    const details = work.map((w,index)=>line([esc(w.period)+' · '+esc(w.source_row), esc(w.client)+'<br>'+link(byId.get(w.ticket_id)),esc(w.contractor),hours(w.minutes),
+      settlementFlag(w.client_paid)+'<br>'+cash([w],'receipt_rub'),settlementFlag(w.contractor_paid,true)+'<br>'+cash([w],'payout_cents'),esc(w.note),
+      `<div class="recon-actions">${w.ticket_id?`<button class="button small" data-calc="${index}">Расчёты</button>`:''}
+      ${w.allocation?`<button class="button small" data-allocate="${index}">${w.ticket_id?'Привязка':'Распределить'}</button>`:''}</div>` ]));
+    document.querySelector('#recon-results').innerHTML = `
+      <div class="billing-kpi-grid">${kpi('Часы в таблице',total(work))}${kpi('Оплачено клиентами',paid)}${kpi('Выплачено подрядчикам',out)}${kpi('Нужна сверка',total(work.filter(w=>!w.client_paid || !w.contractor_paid)))}</div>
+      ${work.length ? `<section class="panel content"><h2>По клиентам</h2>${breakdown('client','Клиент')}
+      <p class="muted">За весь период по выбранным клиентам · закрыто ${scope.filter(t=>t.status==='closed').length} из ${scope.length} · согласовано ${priceSummary(priced)}. По выбранным строкам получено ${cash(work,'receipt_rub')}, выплачено ${cash(work,'payout_cents')}.</p>
+      <details><summary>По исполнителям</summary>${breakdown('contractor','Исполнитель')}</details></section>
+      <section class="panel content"><details open><summary>Фактические затраты · ${work.length} строк</summary>${table(['Месяц · строка','Заявка','Исполнитель','Часы','Клиент','Выплата','Примечание','Действия'],details)}</details></section>` : empty('Нет строк по фильтрам','Измените период или статус.')}
+      <section class="panel content" style="grid-row:3"><details open><summary>Согласования и выполнение за весь период · ${scope.length} заявок</summary>
+      <p>Согласовано <strong>${priceSummary(priced)}</strong> · предварительные оценки <strong>${priceSummary(proposed)}</strong></p>
+      <p class="muted">План и цена показаны за весь период. Прочерк означает отсутствие данных. Для редактирования нажмите на название заявки.</p>
+      ${table(['Заявка','План','Цена','Факт','Оплачено','Выплачено','Получено, ₽','Выплата, USD','Проверить'],tickets)}</details></section>`;
+    prepareBillingTables();
+    document.querySelector('#recon-results').onclick=e=>{
+      const assign=e.target.closest('[data-allocate]'), calc=e.target.closest('[data-calc]');
+      if(assign)allocateRegistryWork(work[assign.dataset.allocate],data.scope);
+      if(calc){
+        const w=work[calc.dataset.calc];
+        editSettlement({...byId.get(w.ticket_id),work:data.work.filter(item=>item.ticket_id===w.ticket_id)},true,w.key);
+      }
+    };
+  };
+  [client,period,status].forEach((input,i)=>{
+    if ([...input.options].some(o=>o.value===prior[i])) input.value=prior[i];
+    input.onchange=paint;
+  });
+  paint();
 }
 
 async function renderPayroll(){
@@ -4426,7 +6401,7 @@ async function renderGuide(){
   try{const module=await import('/guide.js');if(state.view==='guide'&&state.user?.id===accountId)module.render({state,shell,esc,icon,startTour,billingOn,openSupport:async()=>{try{const chat=await api('/chats',{method:'POST'});await refresh();await openChat(chat.id);}catch(error){showError(error);}}});}catch(error){showError(error);}
 }
 async function renderAdmin(){if(state.user.role!=='admin')return;try{const module=await import('/admin-ui.js');if(state.view==='admin')await module.render({state,api,shell,esc,toast,showError,openTicket,refresh});}catch(error){showError(error);}}
-function render() {syncRoute();if(!state.user)return renderAuth();if(state.user.must_change_credentials)return renderCredentials();if(state.view==='guide')return renderGuide();if(state.view==='organizations')return renderOrganizations();if(state.view==='profile')return renderProfile();if(state.view==='messengers')return renderMessengers();if(state.view==='queue')return renderQueue();if(state.view==='new')return renderNew();if(state.view==='detail'&&state.current)return renderDetail();if(state.view==='ticket-chat'&&state.current)return renderTicketChat();if(state.view==='tasks')return TasksUI.render();if(state.view==='task')return TasksUI.renderDetail();if(state.view==='team')return renderTeam();if(state.view==='deals')return TeamUI.renderDeals();if(state.view==='meetings')return TeamUI.renderMeetings();if(state.view==='notifications')return renderNotifications();if(state.view==='chats')return renderChats();if(state.view==='chat'&&state.currentChat)return renderChatDetail();if(state.view==='analytics')return renderAnalytics();if(state.view==='kb')return renderKb();if(state.view==='webhooks')return renderWebhooks();if(state.view==='admin')return renderAdmin();if(state.view==='payroll')return renderPayroll();if(['decisions','timesheet','recurring'].includes(state.view))return renderProductivity();if(state.view==='billing')return renderBilling();if(state.view==='specialists')return renderSpecialists();renderTickets();}
+function render() {syncRoute();if(!state.user)return renderAuth();if(state.user.must_change_credentials)return renderCredentials();if(state.view==='dashboard')return renderDashboard();if(state.view==='guide')return renderGuide();if(state.view==='organizations')return renderOrganizations();if(state.view==='profile')return renderProfile();if(state.view==='messengers')return renderMessengers();if(state.view==='queue')return renderQueue();if(state.view==='new')return renderNew();if(state.view==='detail'&&state.current)return renderDetail();if(state.view==='task-chat'&&state.inboxTask)return renderTaskChat();if(state.view==='ticket-chat'&&state.current)return renderTicketChat();if(state.view==='tasks')return TasksUI.render();if(state.view==='task')return TasksUI.renderDetail();if(state.view==='team')return renderTeam();if(state.view==='deals')return TeamUI.renderDeals();if(state.view==='meetings')return TeamUI.renderMeetings();if(state.view==='notifications')return renderNotifications();if(state.view==='chats')return renderChats();if(state.view==='chat'&&state.currentChat)return renderChatDetail();if(state.view==='analytics')return renderAnalytics();if(state.view==='kb')return renderKb();if(state.view==='webhooks')return renderWebhooks();if(state.view==='admin')return renderAdmin();if(state.view==='reconciliation')return renderReconciliation();if(state.view==='payroll')return renderPayroll();if(['decisions','timesheet','recurring'].includes(state.view))return renderProductivity();if(state.view==='billing')return renderBilling();if(state.view==='specialists')return renderSpecialists();renderTickets();}
 async function start(){
   const params=new URLSearchParams(location.search);
   if(params.has('invite')||params.has('reset')){renderAuth();return;}
@@ -4435,7 +6410,7 @@ async function start(){
   if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
   try{
     state.user=await api('/me');
-    state.view=state.user.role==='customer'?'tickets':'tasks';
+    state.view='dashboard';
     if(state.user.must_change_credentials){renderCredentials();return;}
     initRealtime();
     state.restoringRoute=true;
@@ -4454,7 +6429,7 @@ window.addEventListener('hashchange',restoreRoute);
 window.addEventListener('popstate',restoreRoute);
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState!=='visible'||!state.user)return;
-  if(['detail','ticket-chat'].includes(state.view)&&state.current)markRead('ticket',state.current.ticket.id,state.current.messages);
+  if((state.view==='detail'||state.view==='ticket-chat'&&state.inboxPane==='messages')&&state.current)markRead('ticket',state.current.ticket.id,state.current.messages);
   if(state.view==='chat'&&state.currentChat)markRead('chat',state.currentChat.chat.id,state.currentChat.messages);
   if(state.user.role==='customer')api('/waiting-on-me').then(w=>{state.waiting=w;}).catch(()=>{});
 });
@@ -4481,11 +6456,15 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape'){if(document.body.classList.contains('nav-open'))document.querySelector('[data-nav-close]')?.click();}
 });
 start();
+setInterval(()=>{
+  if (state.user && inboxViews.includes(state.view) && !document.hidden) updateInboxSoon();
+},60000);
 setInterval(()=>loadNotifications().catch(()=>{}),15000);
 setInterval(async()=>{
   try {
     if (['detail','ticket-chat'].includes(state.view) && state.current) await refreshConversation('ticket', state.current.ticket.id);
     else if (state.view === 'chat' && state.currentChat) await refreshConversation('chat', state.currentChat.chat.id);
+    else if (state.view === 'task-chat' && state.inboxTask) await refreshTaskDiscussion();
   } catch {}
 },15000);
 

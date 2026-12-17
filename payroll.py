@@ -287,7 +287,48 @@ def install_routes(app, domain):
             acts = [dict(r) for r in conn.execute('''SELECT * FROM payroll_acts
                 WHERE (? IS NULL OR employee_id=?) AND period_start<=? AND period_end>=? ORDER BY id DESC''',
                 (employee_id, employee_id, period_end.isoformat(), period_start.isoformat()))]
-        return {'employees': people, 'entries': rows, 'acts': acts, 'timezone': 'UTC+03:00'}
+            historical = domain.has_historical_work(conn, user)
+        return {'has_historical_work': historical, 'employees': people, 'entries': rows, 'acts': acts, 'timezone': 'UTC+03:00'}
+
+    @app.get('/api/payroll/export.csv')
+    def export_csv(period_start: date, period_end: date, employee_id: int | None = None,
+                   desk_session: str | None = Cookie(default=None)):
+        import csv
+        from io import StringIO
+        from fastapi.responses import Response
+        user = staff(desk_session)
+        check_period(period_start, period_end)
+        if user['role'] != 'admin':
+            employee_id = user['id']
+        with domain.db() as conn:
+            rows = entries(conn, employee_id, period_start, period_end)
+        buf = StringIO()
+        buf.write('\ufeff')
+        writer = csv.writer(buf, delimiter=';')
+        writer.writerow(['Дата', 'Исполнитель', 'Тип', 'Источник', 'Описание', 'Минуты', 'Часы', 'Статус', 'Ставка USD/ч', 'Сумма USD', 'Акт'])
+        for r in rows:
+            rate_usd = f"{r['cents_per_hour'] / 100:.2f}" if r.get('cents_per_hour') else ''
+            amt_usd = f"{r['amount_cents'] / 100:.2f}" if r.get('amount_cents') is not None else ''
+            act_num = f"ИСП-{r['act_id']:06d}" if r.get('act_id') else ''
+            writer.writerow([
+                r.get('work_date', ''),
+                r.get('employee_name', ''),
+                r.get('source_kind', ''),
+                r.get('ticket_title', ''),
+                (r.get('note') or '').replace('\n', ' '),
+                r.get('minutes', 0),
+                f"{(r.get('minutes', 0) / 60):.2f}",
+                r.get('state', ''),
+                rate_usd,
+                amt_usd,
+                act_num,
+            ])
+        filename = f"payroll-{period_start.isoformat()}-{period_end.isoformat()}.csv"
+        return Response(
+            content=buf.getvalue().encode('utf-8'),
+            media_type='text/csv; charset=utf-8',
+            headers={'Content-Disposition': f'attachment; filename="{filename}"'},
+        )
 
     @app.post('/api/payroll/rates/{employee_id}')
     def set_rate(employee_id: int, data: RateInput, desk_session: str | None = Cookie(default=None)):

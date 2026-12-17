@@ -193,6 +193,10 @@ def run_timesheet_reminders(domain, at=None):
             conn.execute("INSERT INTO timesheet_reminders VALUES(?,?,?)", (person["id"], start.isoformat(), domain.now()))
             payload = {"title": "Журнал времени", "body": "За эту неделю время не внесено. Заполните журнал — это займёт минуту.",
                        "url": "/#timesheet", "tag": f"timesheet-{start.isoformat()}"}
+            if domain.notice_schedule.service_event(conn, person["id"], "timesheet", payload["title"],
+                                                    payload["body"], start.isoformat(), at):
+                sent += 1
+                continue
             domain.web_push.enqueue(person["id"], payload)
             domain.realtime_bus.publish(person["id"], {"type": "timesheet_reminder"})
             sent += 1
@@ -240,6 +244,8 @@ def run_balance_alerts(domain):
             text = (f"Свободный остаток депозита — {rub(available)}. Пополните депозит, чтобы новые работы "
                     f"согласовывались без остановки.")
             for person in balance_recipients(conn, table, client_id):
+                if domain.notice_schedule.service_event(conn, person["id"], "balance_low", "Депозит заканчивается", text):
+                    continue
                 domain.web_push.enqueue(person["id"], {"title": "Депозит заканчивается", "body": text,
                                                         "url": "/#billing", "tag": "low-balance"})
                 domain.realtime_bus.publish(person["id"], {"type": "balance_low"})
@@ -386,7 +392,7 @@ def decisions(domain, conn, user):
         items.append({"kind": kind, "title": title, "detail": detail, "since": since, "ticket_id": ticket_id,
                       "task_id": task_id, "view": view, "tone": tone})
 
-    scope = "" if manager else "AND t.assignee_id=:me"
+    scope = "" if manager else f"AND (t.assignee_id=:me OR ({domain.PROJECT_ESTIMATE_SCOPE}))"
     rows = conn.execute(f"""SELECT t.*, COALESCE(o.name,cp.company_name,c.name) AS customer_name,
         (SELECT author_id FROM messages WHERE ticket_id=t.id ORDER BY id DESC LIMIT 1) AS last_author_id,
         (SELECT created_at FROM messages WHERE ticket_id=t.id ORDER BY id DESC LIMIT 1) AS last_message_at,
@@ -400,8 +406,10 @@ def decisions(domain, conn, user):
         estimate = domain.latest_estimate(conn, t["id"])
         if manager and t["assignee_id"] is None:
             add("assign", "Назначьте ответственного", f"{label}: {t['title']}", t["created_at"], t["id"], tone="high")
-        if manager and estimate and estimate["state"] == "pending_pm":
+        if estimate and estimate["state"] == "pending_pm" and domain.can_review_estimate(conn, t["id"], user, estimate):
             add("pm_estimate", "Проверьте оценку исполнителя и цену", f"{label}: {t['title']}", estimate["created_at"], t["id"], tone="high")
+        if t["assignee_id"] == user["id"] and estimate and estimate["state"] == "pm_revision_requested":
+            add("revision", "PM просит пересмотреть оценку", f"{label}: {t['title']}", estimate["decided_at"] or estimate["created_at"], t["id"], tone="high")
         if t["assignee_id"] == user["id"] and estimate and estimate["state"] == "revision_requested":
             add("revision", "Клиент просит пересмотреть оценку", f"{label}: {t['title']}", estimate["decided_at"] or estimate["created_at"], t["id"], tone="high")
         if t["assignee_id"] == user["id"] and t["last_author_id"] == t["customer_id"]:
@@ -552,9 +560,14 @@ def install_routes(app, domain):
             conn.execute("BEGIN IMMEDIATE")
             if user["role"] == "customer":
                 customer_id = user["id"]
-                if data.visibility == "organization" and not conn.execute(
-                        "SELECT 1 FROM organization_members WHERE user_id=?", (user["id"],)).fetchone():
-                    raise HTTPException(422, "Общие заявки доступны участникам компании")
+                if data.visibility == "organization":
+                    member = conn.execute(
+                        "SELECT role FROM organization_members WHERE user_id=?", (user["id"],)
+                    ).fetchone()
+                    if not member:
+                        raise HTTPException(422, "Общие заявки доступны участникам компании")
+                    if member["role"] == "viewer":
+                        raise HTTPException(403, "Наблюдатель не может создавать общие регулярные заявки компании")
             else:
                 if not (user["role"] == "admin" or user["is_manager"]):
                     raise HTTPException(403, "Регулярные заявки для клиентов настраивает менеджер")

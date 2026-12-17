@@ -10,3 +10,5 @@ output/
 .playwright-cli/
 graphify-out/
 .billing-repo-import/
+
+/tmp/

@@ -152,7 +152,10 @@ class ClientCare(unittest.TestCase):
         self.assertEqual(self.employee.get("/api/waiting-on-me").json(), [])
         self.assertEqual(service.run_reminders(), 0)
         with service.db() as conn:
-            conn.execute("UPDATE estimates SET created_at=? WHERE ticket_id=?", (ago(days=3), ticket_id))
+            conn.execute("UPDATE estimates SET created_at=? WHERE ticket_id=?", (ago(days=5), ticket_id))
+        self.assertEqual(service.run_reminders(), 0)  # PM just handed it to the customer
+        with service.db() as conn:
+            conn.execute("UPDATE estimates SET pm_reviewed_at=? WHERE ticket_id=?", (ago(days=3), ticket_id))
         self.assertEqual(service.run_reminders(), 1)
         self.assertEqual(service.run_reminders(), 0)
         reminder = self.customer.get("/api/notifications").json()[0]
@@ -168,7 +171,7 @@ class ClientCare(unittest.TestCase):
         for step in range(3):
             service.run_reminders(datetime.now(timezone.utc) + timedelta(days=4 * step))
         silent = [n for n in self.employee.get("/api/notifications").json() if n["kind"] == "customer_silent"]
-        self.assertEqual(len(silent), 1)
+        self.assertCountEqual([n["ticket_id"] for n in silent], [question, ticket_id])
         queue = {item["id"]: item for item in self.employee.get("/api/work-queue").json() if item["source"] == "ticket"}
         self.assertEqual(queue[question]["next_action"], "Заказчик молчит — предложите закрыть заявку")
         self.customer.post(f"/api/tickets/{question}/messages", json={"body": "Вот ответ", "request_id": "late-answer"})

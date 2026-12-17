@@ -31,18 +31,22 @@ export async function renderDecisions(ctx) {
   shell('Требует моего решения', '', body, { lead: 'Согласования, ответы клиентам, проверки и упоминания — в одном списке' });
   document.querySelectorAll('[data-decision]').forEach(button => button.onclick = () => {
     const d = items[Number(button.dataset.decision)];
-    if (d.ticket_id) openTicket(d.ticket_id);
+    if (d.ticket_id) openTicket(d.ticket_id, d);
     else if (d.task_id) location.hash = `#task/${d.task_id}`;
     else if (d.view) setView(d.view);
   });
 }
 
+let timesheetGen = 0;
+let recurringGen = 0;
+
 export async function renderTimesheet(ctx) {
   const { state, api, shell, esc, icon, hours, toast, showError, openTicket } = ctx;
+  const gen = ++timesheetGen;
   let sheet;
   try { sheet = await api(`/timesheet${state.timesheetWeek ? `?week_start=${state.timesheetWeek}` : ''}`); }
-  catch (error) { showError(error); return; }
-  if (state.view !== 'timesheet') return;
+  catch (error) { if (gen === timesheetGen) showError(error); return; }
+  if (gen !== timesheetGen || state.view !== 'timesheet') return;
   state.timesheetWeek = sheet.week_start;
   const head = sheet.days.map((d, i) => `<th scope="col" class="${d === sheet.today ? 'today' : ''}">${WEEKDAYS[i]}<small>${new Date(`${d}T12:00:00`).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}</small></th>`).join('');
   const row = r => `<tr data-row="${r.id}"><th scope="row"><button type="button" class="link-button" data-open-ticket="${r.id}">№${r.id} ${esc(r.title)}</button><small>${esc(r.customer_name)} · осталось ${hours(r.remaining_minutes)}</small>
@@ -79,15 +83,26 @@ export async function renderTimesheet(ctx) {
   });
 }
 
+const WEEKLY_LABELS = [
+  'каждый понедельник',
+  'каждый вторник',
+  'каждую среду',
+  'каждый четверг',
+  'каждую пятницу',
+  'каждую субботу',
+  'каждое воскресенье',
+];
+
 function schedule(plan) {
-  return plan.frequency === 'weekly' ? `каждую ${WEEKDAY_NAMES[plan.day - 1]}` : `каждый месяц, ${plan.day} числа`;
+  return plan.frequency === 'weekly' ? (WEEKLY_LABELS[plan.day - 1] || `каждую неделю (день ${plan.day})`) : `каждый месяц, ${plan.day} числа`;
 }
 
 export async function renderRecurring(ctx) {
   const { state, api, shell, esc, toast, showError, openTicket, date } = ctx;
+  const gen = ++recurringGen;
   let plans = [];
-  try { plans = await api('/recurring-tickets'); } catch (error) { showError(error); }
-  if (state.view !== 'recurring') return;
+  try { plans = await api('/recurring-tickets'); } catch (error) { if (gen === recurringGen) showError(error); }
+  if (gen !== recurringGen || state.view !== 'recurring') return;
   const staff = state.user.role !== 'customer';
   const manager = state.user.role === 'admin' || state.user.is_manager;
   const list = plans.length ? plans.map(p => `<section class="content recurring-item ${p.active ? '' : 'paused'}"><div><strong>${esc(p.title)}</strong>
@@ -114,20 +129,27 @@ export async function renderRecurring(ctx) {
   if (daySelect) { paintDays(); document.querySelector('#recurring-form [name="frequency"]').onchange = paintDays; }
   document.querySelector('#recurring-form')?.addEventListener('submit', async event => {
     event.preventDefault();
+    const btn = event.target.querySelector('button[type="submit"], button:not([type])');
+    if (btn?.disabled) return;
+    if (btn) btn.disabled = true;
     const data = Object.fromEntries(new FormData(event.target));
     data.day = Number(data.day);
     data.customer_id = data.customer_id ? Number(data.customer_id) : null;
     try { await api('/recurring-tickets', { method: 'POST', body: JSON.stringify(data) }); toast('Расписание создано'); renderRecurring(ctx); }
-    catch (error) { showError(error); }
+    catch (error) { showError(error); if (btn) btn.disabled = false; }
   });
   document.querySelectorAll('[data-open-ticket]').forEach(b => b.onclick = () => openTicket(Number(b.dataset.openTicket)));
   document.querySelectorAll('[data-toggle-plan]').forEach(b => b.onclick = async () => {
+    if (b.disabled) return;
+    b.disabled = true;
     try { await api(`/recurring-tickets/${b.dataset.togglePlan}`, { method: 'PATCH', body: JSON.stringify({ active: b.dataset.active === '1' }) }); renderRecurring(ctx); }
-    catch (error) { showError(error); }
+    catch (error) { showError(error); b.disabled = false; }
   });
   document.querySelectorAll('[data-delete-plan]').forEach(b => b.onclick = async () => {
+    if (b.disabled) return;
     if (b.dataset.confirm !== '1') { b.dataset.confirm = '1'; b.textContent = 'Точно удалить?'; return; }
+    b.disabled = true;
     try { await api(`/recurring-tickets/${b.dataset.deletePlan}`, { method: 'DELETE' }); toast('Расписание удалено'); renderRecurring(ctx); }
-    catch (error) { showError(error); }
+    catch (error) { showError(error); b.disabled = false; }
   });
 }

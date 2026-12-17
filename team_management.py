@@ -592,6 +592,11 @@ def install_routes(app, domain):
                     raise HTTPException(422,'У каждой основной обязанности один ответственный; участники не должны повторяться')
                 seen.add((m.user_id,m.responsibility)); singles.add(m.responsibility)
             previous=[dict(r) for r in conn.execute('SELECT user_id,responsibility FROM client_team WHERE customer_id=?',(cid,))]
+            if not privileged(user):
+                old_pm = {m['user_id'] for m in previous if m['responsibility'] == 'project_manager'}
+                new_pm = {m.user_id for m in data.members if m.responsibility == 'project_manager'}
+                if new_pm != old_pm:
+                    raise HTTPException(403, 'Руководителя проекта назначает администратор или менеджер')
             conn.execute('DELETE FROM client_team WHERE customer_id=?',(cid,))
             conn.executemany('INSERT INTO client_team VALUES(?,?,?)',[(cid,m.user_id,m.responsibility) for m in data.members])
             audit(conn,domain,user,'client',cid,'assign',{'before':previous,'after':data.model_dump()['members']})

@@ -109,7 +109,7 @@ class BotEngine:
         conn.execute("INSERT INTO bot_actions VALUES(?,?,?,?)", (token, link["id"], encode({"action": action, **data}), time.time() + 604800))
         return {"text": text, "token": token}
 
-    def queue(self, conn, target, text, buttons=None, context=None, notification=False, ack=None):
+    def queue(self, conn, target, text, buttons=None, context=None, notification=False, ack=None, notice=None):
         if hasattr(target, "provider"):
             provider, chat_id, link_id = target.provider, target.chat_id, None
         else:
@@ -118,6 +118,8 @@ class BotEngine:
         chunks = [text[i:i + 3500] for i in range(0, len(text), 3500)] or [""]
         for index, chunk in enumerate(chunks):
             payload = {"text": chunk, "buttons": buttons or [] if index == len(chunks) - 1 else []}
+            if notice:
+                payload["_notice"] = notice
             if ack:
                 payload = {"ack": ack}
             stamp = time.time()
@@ -155,7 +157,7 @@ class BotEngine:
         buttons = [[self.button(conn, link, "Переписка", "history", kind="ticket", record=ticket_id)]]
         if t["status"] != "closed":
             buttons.append([self.button(conn, link, f"Ответить по заявке №{ticket_id}", "reply", kind="ticket", record=ticket_id)])
-        if e and e.get("state") != "pending_pm":
+        if e and e.get("state") not in ("pending_pm", "pm_revision_requested"):
             names = {"pending": "ожидает решения", "approved": "одобрена", "rejected": "отклонена", "revision_requested": "на корректировке"}
             amount_str = f"{e['amount_rub']:,} ₽".replace(",", " ") if e.get("amount_rub") else f"{e.get('amount_minor', 0)//100} ₽"
             note_str = e.get("client_note") or ""
@@ -462,7 +464,7 @@ class BotEngine:
                 conn.execute("RELEASE bot_action")
         return {"ok": True}
 
-    def enqueue_notification(self, conn, user_id, kind, record, event_kind, text):
+    def enqueue_notification(self, conn, user_id, kind, record, event_kind, text, reminder=None, notification_id=None):
         links = conn.execute("""SELECT l.* FROM bot_links l JOIN bot_preferences p ON p.user_id=l.user_id
             WHERE l.user_id=? AND l.enabled=1 AND (p.channel=l.provider OR p.channel='both')""", (user_id,)).fetchall()
         user = conn.execute("SELECT * FROM users WHERE id=? AND active=1", (user_id,)).fetchone()
@@ -488,7 +490,10 @@ class BotEngine:
                     text += f"\nСтоимость: {amt:,} ₽ (версия {est['version']})\n{note}".replace(",", " ")
                 elif est.get("effort_minutes") is not None:
                     text += f"\nВерсия {est['version']} · {hours(est['effort_minutes'])}\n{est.get('note') or ''}"
+        routes = self.desk.notice_routes(conn, user_id, event_kind, reminder)
         for link in links:
+            if link["provider"] not in routes:
+                continue
             if user["role"] == "customer":
                 buttons = [[self.button(conn, link, "Открыть заявку" if kind == "ticket" else "Открыть чат",
                                          "ticket" if kind == "ticket" else "history", kind=kind, record=record)]]
@@ -498,4 +503,5 @@ class BotEngine:
                         buttons.insert(0, [self.button(conn, link, "Перейти в созданную заявку", "ticket", record=ticket["ticket_id"])])
             else:
                 buttons = [[{"text": "Открыть в кабинете", "url": public_url() + f"/#{kind}/{record}"}]]
-            self.queue(conn, link, text, buttons, (kind, record), notification=True)
+            self.queue(conn, link, text, buttons, (kind, record), notification=True,
+                       notice={"kind": event_kind, "reminder": reminder, "id": notification_id})

@@ -58,6 +58,26 @@ class Productivity(unittest.TestCase):
         self.assertNotIn(("assign", unassigned), mine)
         self.assertEqual(self.customer.get("/api/decisions").status_code, 403)
 
+    def test_inbox_note_events_are_scoped_and_never_contain_text(self):
+        ticket_id = self.ticket(assign=False)
+        endpoint = f"/api/tickets/{ticket_id}/internal-notes"
+        admin_id = self.admin.get("/api/me").json()["id"]
+        for assigned in (False, True):
+            if assigned:
+                self.admin.patch(f"/api/tickets/{ticket_id}/assignee", json={"assignee_id": self.staff["id"]})
+            with mock.patch.object(service.realtime_bus, "broadcast") as broadcast:
+                response = self.admin.post(endpoint, json={"body": "PRIVATE_NOTES_TEXT"})
+                self.assertEqual(response.status_code, 201)
+                recipients, event = broadcast.call_args.args
+                self.assertEqual(set(recipients), {admin_id, self.staff["id"]} if assigned else {admin_id})
+                self.assertEqual(event, {"type": "internal_note", "ticket_id": ticket_id})
+            self.assertEqual(self.employee.get(endpoint).status_code, 200 if assigned else 404)
+            self.assertEqual(self.customer.get(endpoint).status_code, 403)
+            customer = self.customer.get("/api/tickets")
+            self.assertNotIn("last_note_at", customer.text)
+            self.assertNotIn("PRIVATE_NOTES_TEXT", customer.text)
+            self.assertTrue(self.admin.get("/api/tickets").json()[0]["last_note_at"])
+
     def test_mention_in_internal_note_notifies_colleague(self):
         ticket_id = self.ticket()
         self.admin.post(f"/api/tickets/{ticket_id}/internal-notes", json={"body": "@Иван Петров проверь доступы, @никто"})

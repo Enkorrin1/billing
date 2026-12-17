@@ -29,7 +29,8 @@ if is_test_invocation():
 
 import httpx
 from fastapi import Cookie, FastAPI, Header, HTTPException, Request, Response, UploadFile, File, Form
-from fastapi.responses import FileResponse, StreamingResponse, HTMLResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse, HTMLResponse
 from pydantic import BaseModel, Field
 from PIL import Image, ImageOps, UnidentifiedImageError
 
@@ -46,8 +47,11 @@ import billing_ledger
 import admin
 import team_management
 import company_chat
+import bitrix_sync
+import product_upgrades
 import payroll
 import productivity
+import notice_schedule
 from web_push import WebPush, b64url_decode
 
 
@@ -60,6 +64,76 @@ LEGACY_ATTACHMENT_DIR = DB_PATH.parent / "attachments"
 MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 ALLOWED_ATTACHMENT_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf", ".txt", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".zip"}
 app = FastAPI(title="Кабинет заявок", docs_url=None, redoc_url=None)
+
+
+_VALIDATION_FIELD_LABELS = {
+    "title": "Тема",
+    "description": "Описание",
+    "body": "Сообщение",
+    "email": "Email",
+    "password": "Пароль",
+    "name": "Имя",
+    "phone": "Телефон",
+    "company": "Компания",
+    "priority": "Приоритет",
+    "status": "Статус",
+    "hours": "Часы",
+    "minutes": "Минуты",
+    "amount": "Сумма",
+    "amount_rub": "Сумма (₽)",
+    "hourly_rate_rub": "Ставка (₽/ч)",
+    "rate_usd": "Ставка (USD/ч)",
+    "due_date": "Срок",
+    "reason": "Причина",
+    "comment": "Комментарий",
+    "day": "День",
+    "frequency": "Периодичность",
+    "customer_id": "Заказчик",
+    "assignee_id": "Исполнитель",
+    "reviewer_id": "Проверяющий",
+    "visibility": "Видимость",
+    "service_type": "Тип работы",
+}
+
+
+def _format_validation_error_ru(err: dict) -> str:
+    loc = [str(x) for x in err.get("loc", ()) if x not in ("body", "query", "path")]
+    raw_field = loc[-1] if loc else ""
+    label = _VALIDATION_FIELD_LABELS.get(raw_field, raw_field or "Поле")
+    etype = err.get("type", "")
+    ctx = err.get("ctx") or {}
+    if etype == "missing":
+        return f"{label}: обязательное поле"
+    if etype == "string_too_short":
+        return f"{label}: минимум {ctx.get('min_length', 1)} симв."
+    if etype == "string_too_long":
+        return f"{label}: максимум {ctx.get('max_length', '')} симв."
+    if etype in ("int_parsing", "int_type"):
+        return f"{label}: укажите целое число"
+    if etype in ("float_parsing", "float_type"):
+        return f"{label}: укажите число"
+    if etype == "greater_than":
+        return f"{label}: должно быть больше {ctx.get('gt', 0)}"
+    if etype == "greater_than_equal":
+        return f"{label}: не меньше {ctx.get('ge', 0)}"
+    if etype == "less_than":
+        return f"{label}: должно быть меньше {ctx.get('lt', '')}"
+    if etype == "less_than_equal":
+        return f"{label}: не больше {ctx.get('le', '')}"
+    if etype == "literal_error":
+        return f"{label}: недопустимое значение"
+    if etype == "date_from_datetime_parsing" or "date" in etype:
+        return f"{label}: неверный формат даты"
+    msg = err.get("msg") or "некорректное значение"
+    if msg.startswith("Value error, "):
+        msg = msg[len("Value error, "):]
+    return f"{label}: {msg}"
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    messages = [_format_validation_error_ru(e) for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": "; ".join(messages) or "Проверьте заполнение полей"})
 
 
 def now():
@@ -258,6 +332,10 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_attachments_chat ON attachments(chat_id,id);
         CREATE INDEX IF NOT EXISTS idx_tickets_customer ON tickets(customer_id);
         CREATE INDEX IF NOT EXISTS idx_tickets_assignee ON tickets(assignee_id);
+        CREATE TABLE IF NOT EXISTS communication_resolutions (
+            source TEXT NOT NULL, ref INTEGER NOT NULL, token TEXT NOT NULL,
+            actor_id INTEGER NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(source,ref)
+        );
         CREATE INDEX IF NOT EXISTS idx_messages_ticket ON messages(ticket_id,id);
         CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id,read_at,id);
         CREATE INDEX IF NOT EXISTS idx_chats_assignee ON chats(assignee_id);
@@ -712,6 +790,19 @@ def init_db():
             count INTEGER NOT NULL DEFAULT 0, last_sent_at TEXT NOT NULL,
             PRIMARY KEY(user_id, ticket_id, kind, ref_id)
         );
+        CREATE TABLE IF NOT EXISTS chat_reminders (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL, ref_id INTEGER NOT NULL,
+            count INTEGER NOT NULL DEFAULT 0, last_sent_at TEXT NOT NULL,
+            PRIMARY KEY(user_id, chat_id, kind, ref_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_ticket_reminder_step ON customer_reminders(ticket_id, kind, ref_id);
+        CREATE INDEX IF NOT EXISTS idx_chat_reminder_step ON chat_reminders(chat_id, kind, ref_id);
+        CREATE TABLE IF NOT EXISTS notice_routes (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            category TEXT NOT NULL, channels TEXT NOT NULL, PRIMARY KEY(user_id,category)
+        );
         CREATE TABLE IF NOT EXISTS email_preferences (
             user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
             notify INTEGER NOT NULL, digest INTEGER NOT NULL DEFAULT 1,
@@ -748,8 +839,29 @@ def init_db():
         init_webhook_delivery_schema(conn)
         team_management.init_schema(conn)
         company_chat.init_schema(conn)
+        bitrix_sync.init_schema(conn)
+        conn.execute("""CREATE TABLE IF NOT EXISTS ticket_intake(
+            ticket_id INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
+            payload TEXT NOT NULL, revision INTEGER NOT NULL, actor_id INTEGER NOT NULL, updated_at TEXT NOT NULL)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS monthly_deal_refs(
+            client_key TEXT NOT NULL, month TEXT NOT NULL, deal TEXT NOT NULL,
+            revision INTEGER NOT NULL, actor_id INTEGER NOT NULL, updated_at TEXT NOT NULL,
+            PRIMARY KEY(client_key,month))""")
+        product_upgrades.init_schema(conn)
         payroll.init_schema(conn)
+        conn.execute("""CREATE TABLE IF NOT EXISTS ticket_settlements(
+            id INTEGER PRIMARY KEY, ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+            actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL)""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_ticket_settlements ON ticket_settlements(ticket_id,id)")
         productivity.init_schema(conn)
+        conn.execute("""CREATE TABLE IF NOT EXISTS work_allocations(
+            id INTEGER PRIMARY KEY, source TEXT NOT NULL, source_row INTEGER NOT NULL,
+            parts TEXT NOT NULL, actor_id INTEGER NOT NULL, created_at TEXT NOT NULL)""")
+        conn.execute("CREATE INDEX IF NOT EXISTS allocation_source ON work_allocations(source,source_row,id)")
+        notice_schedule.init(conn)
+        conn.execute("""CREATE TABLE IF NOT EXISTS notification_profiles(
+            role TEXT PRIMARY KEY, settings TEXT NOT NULL, revision INTEGER NOT NULL,
+            updated_by INTEGER NOT NULL, updated_at TEXT NOT NULL)""")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_time_entries_author_date ON time_entries(author_id,work_date)")
         billing_ledger.migrate(conn)
         billing_ledger.sync_reservations(conn)
@@ -827,6 +939,26 @@ def require_finance(user, write=False):
             raise HTTPException(403,"Нет разрешения на финансовые данные" if not write else "Нет разрешения на финансовые операции")
 
 
+# A project is the explicit project_manager assignment for the ticket's customer.
+# Keep read access separate from regular ticket write/dispatch permissions.
+PROJECT_ESTIMATE_SCOPE = """t.customer_id IN (
+    SELECT customer_id FROM client_team WHERE user_id=:me AND responsibility='project_manager'
+) AND EXISTS (SELECT 1 FROM estimates e WHERE e.ticket_id=t.id)"""
+
+
+def project_estimate_access(conn, ticket_id, user):
+    return user["role"] == "employee" and bool(conn.execute(
+        f"SELECT 1 FROM tickets t WHERE t.id=:tid AND {PROJECT_ESTIMATE_SCOPE}",
+        {"tid": ticket_id, "me": user["id"]}).fetchone())
+
+
+def can_review_estimate(conn, ticket_id, user, estimate):
+    if user["role"] == "admin" or user["is_manager"]:
+        return True
+    return bool(estimate and estimate["author_id"] != user["id"]
+                and project_estimate_access(conn, ticket_id, user))
+
+
 def ticket_for(conn, ticket_id, user, write=True):
     row = conn.execute("""SELECT t.*, c.name AS customer_name, COALESCE(o.name,cp.company_name) AS customer_company, a.name AS assignee_name,
         creator.name AS created_by_name
@@ -837,6 +969,7 @@ def ticket_for(conn, ticket_id, user, write=True):
         LEFT JOIN users creator ON creator.id=t.created_by_id WHERE t.id=?""", (ticket_id,)).fetchone()
     if not row or (user["role"] == "customer" and not customer_can_view_ticket(conn, row, user)) or (
         user["role"] == "employee" and not user["is_manager"] and row["assignee_id"] != user["id"]
+        and (write or not project_estimate_access(conn, ticket_id, user))
         and not (team_management.ticket_participation(conn, ticket_id, user["id"]) in (("executor",) if write else ("executor","reviewer","observer"))
                  and (not write or team_management.has_permission(conn, user, "tasks")))
     ):
@@ -1093,6 +1226,8 @@ def customer_record(conn, row, viewer):
         item.pop("new_value", None)
     if "client_note" in item:
         item["note"] = item.get("client_note") or ""
+        item.pop("pm_reviewed_by", None)
+        item.pop("pm_reviewed_at", None)
     if "client_explanation" in item:
         item["reason"] = item.get("client_explanation") or ""
     for id_key, name_key in (("assignee_id", "assignee_name"), ("author_id", "author_name"), ("actor_id", "actor_name")):
@@ -1278,20 +1413,362 @@ def customer_notification_text(text, viewer):
     return text
 
 
-def notify(conn, user_id, ticket_id, kind, message, after_commit=None):
+NOTICE_GROUPS = {
+    "replies": "Напоминания об ответе",
+    "approvals": "Напоминания о согласовании",
+    "escalations": "Нет ответа после напоминаний",
+    "messages": "Сообщения и файлы",
+    "assignments": "Новые заявки и назначения",
+    "estimates": "Оценки и дополнительные работы",
+    "status": "Статусы, сроки и приёмка",
+    "mentions": "Упоминания команды",
+    "other": "Другие события заявок и чатов",
+}
+
+
+def notice_group(kind, reminder=None):
+    if kind == "reminder":
+        return "approvals" if reminder and reminder[0] not in ("answer", "staff_reply") else "replies"
+    if kind in ("staff_silent", "customer_silent"):
+        return "escalations"
+    if kind in ("message", "attachment", "meeting_summary"):
+        return "messages"
+    if kind in ("new_ticket", "ticket_created", "assignment", "new_chat", "participants"):
+        return "assignments"
+    if kind.startswith(("estimate", "extra_hours")):
+        return "estimates"
+    if kind in ("status", "acceptance", "decline", "review", "priority", "deadline", "sla_soon", "sla_overdue", "rating"):
+        return "status"
+    if kind == "mention":
+        return "mentions"
+    return "other"
+
+
+# Per role: push and linked messengers, email, optional after-hours exceptions.
+NOTICE_PROFILES = {
+    "admin": ("Администратор", "escalations assignments mentions status messages replies approvals estimates",
+              "escalations approvals estimates", "critical sla_overdue escalations"),
+    "manager": ("Менеджер", "assignments messages replies approvals escalations status mentions estimates",
+                "assignments replies approvals escalations estimates", "critical escalations sla_overdue"),
+    "project_manager": ("Руководитель проекта", "assignments estimates approvals messages mentions escalations replies status",
+                        "estimates approvals escalations status", "critical sla_soon sla_overdue escalations"),
+    "team_lead": ("Руководитель команды", "assignments status mentions replies escalations estimates messages",
+                  "escalations status estimates", "critical sla_overdue"),
+    "specialist": ("Исполнитель", "assignments messages mentions replies status estimates", "assignments estimates", "critical"),
+    "support": ("Поддержка", "assignments messages mentions replies escalations status", "escalations replies",
+                "critical sla_soon sla_overdue"),
+    "sales": ("Продажи", "messages replies mentions approvals assignments", "estimates approvals replies", ""),
+    "account": ("Ведение клиентов", "messages replies mentions approvals escalations estimates", "approvals estimates escalations", "escalations"),
+    "call_host": ("Ведущий встреч", "messages mentions assignments replies", "assignments", ""),
+    "finance": ("Финансы", "estimates approvals mentions", "estimates approvals status", ""),
+    "customer": ("Клиент", "messages replies approvals estimates status assignments", "messages replies approvals estimates status", ""),
+    "owner": ("Владелец организации", "messages replies approvals estimates status assignments",
+              "messages replies approvals estimates status assignments", ""),
+    "member": ("Участник организации", "messages replies approvals estimates status", "replies approvals estimates", ""),
+    "viewer": ("Наблюдатель", "messages status", "status", ""),
+}
+
+
+CLIENT_PROFILES = {"customer", "owner", "member", "viewer"}
+NoticeChannel = Literal["banner", "push", "email", "telegram", "max"]
+
+
+def notice_options(customer):
+    groups = {k: v for k, v in NOTICE_GROUPS.items()
+              if not customer or k not in ("mentions", "escalations")}
+    exceptions = {"critical": "Все события по критическим заявкам"}
+    if not customer:
+        exceptions.update(sla_overdue="Срок SLA нарушен", sla_soon="Срок SLA скоро истечёт")
+    exceptions.update(groups)
+    if not customer:
+        exceptions["status"] += " (включая SLA)"
+    return groups, exceptions
+
+
+def standard_profile(conn, role, editor=False):
+    name, alerts, letters, exceptions = NOTICE_PROFILES[role]
+    groups, choices = notice_options(role in CLIENT_PROFILES)
+    row = conn.execute("SELECT * FROM notification_profiles WHERE role=?", (role,)).fetchone()
+    if row and not editor:
+        return json.loads(row["settings"])
+    routes = {}
+    for key in groups:
+        routes[key] = ["banner"]
+        if key in alerts.split():
+            routes[key].extend(["push", "telegram", "max"])
+        if key in letters.split():
+            routes[key].append("email")
+        routes[key].sort()
+    default = {"routes": routes, "immediate": sorted(exceptions.split())}
+    if not editor:
+        return default
+    return dict(name=name, groups=groups, exceptions=choices, original=default,
+                revision=row["revision"] if row else 0,
+                **(json.loads(row["settings"]) if row else default))
+
+
+def notice_roles(conn, user):
+    uid = user["id"]
+    if user["role"] == "customer":
+        org = customer_organization(conn, uid)
+        roles = [org["role"] if org else "customer"]
+    elif user["role"] == "admin":
+        roles = ["admin"]
+    else:
+        functions = set(team_management.function_codes(conn, uid))
+        functions.update(r[0] for r in conn.execute(
+            "SELECT DISTINCT responsibility FROM client_team WHERE user_id=?", (uid,)))
+        roles = ["manager"] if user["is_manager"] else []
+        roles.extend(k for k in ("project_manager", "team_lead", "support", "account", "sales", "finance", "call_host")
+                     if k in functions)
+        if not roles or user["team_role"] or functions.intersection(
+                {"technical", "specialist", "programmer", "integrator", "devops", "analyst", "designer", "qa"}):
+            roles.append("specialist")
+    return roles
+
+
+def notice_profile(conn, user):
+    roles = notice_roles(conn, user)
+    return merge_profiles(roles, {role: standard_profile(conn, role) for role in roles})
+
+
+def merge_profiles(roles, profiles):
+    routes, immediate = {}, set()
+    for role in roles:
+        profile = profiles[role]
+        for key, channels in profile["routes"].items():
+            routes.setdefault(key, set()).update(channels)
+        immediate.update(profile["immediate"])
+    return {"name": " · ".join(NOTICE_PROFILES[r][0] for r in roles),
+            "routes": {k: sorted(v) for k, v in routes.items()}, "immediate": sorted(immediate)}
+
+
+def notice_routes(conn, uid, kind, reminder=None):
+    row = conn.execute("SELECT channels FROM notice_routes WHERE user_id=? AND category=?",
+                       (uid, notice_group(kind, reminder))).fetchone()
+    if row:
+        return json.loads(row["channels"])
+    user = conn.execute("SELECT id,role,is_manager,team_role FROM users WHERE id=?", (uid,)).fetchone()
+    return notice_profile(conn, user)["routes"].get(notice_group(kind, reminder), []) if user else []
+
+
+class NoticeUpdate(BaseModel):
+    schedule: notice_schedule.Schedule | None = None
+    model_config = {"extra": "forbid"}
+    routes: dict[str, list[NoticeChannel]]
+    email_enabled: bool = Field(strict=True)
+    bot_channel: Literal["telegram", "max", "both", "off"]
+
+
+def notice_settings(conn, user):
+    groups, exceptions = notice_options(user["role"] == "customer")
+    saved = {r["category"]: json.loads(r["channels"]) for r in conn.execute(
+        "SELECT * FROM notice_routes WHERE user_id=?", (user["id"],))}
+    prefs = email_preferences(conn, user)
+    profile = notice_profile(conn, user)
+    schedule = notice_schedule.schedule(conn, user["id"]).model_dump()
+    if not conn.execute("SELECT 1 FROM notice_schedules WHERE user_id=?", (user["id"],)).fetchone():
+        schedule["immediate"] = profile["immediate"]
+    return {"exceptions": exceptions, "groups": groups, "profile": profile,
+            "routes": {k: saved.get(k, profile["routes"][k]) for k in groups},
+            "email_enabled": prefs["notify"], "email": prefs["email"], "email_mode": mailer.backend(),
+            "bot_channel": bot_engine.settings(conn, user)["channel"],
+            "schedule": schedule,
+            "zones": notice_schedule.zones(),
+            "local_only": reminder_policy_mode()}
+
+
+class StandardUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+    revision: int = Field(ge=0, strict=True)
+    routes: dict[str, list[NoticeChannel]]
+    immediate: list[str]
+    preview: str | None = Field(default=None, max_length=64)
+
+
+def standard_settings(role, data):
+    if role not in NOTICE_PROFILES:
+        raise HTTPException(404, "Роль не найдена")
+    groups, choices = notice_options(role in CLIENT_PROFILES)
+    if set(data.routes) != set(groups) or not set(data.immediate) <= set(choices):
+        raise HTTPException(422, "Проверьте события и исключения для этой роли")
+    settings = {"routes": {k: sorted(set(v)) for k, v in data.routes.items()},
+                "immediate": sorted(set(data.immediate))}
+    return settings
+
+
+def profile_impact(conn, role, settings):
+    profiles = {key: standard_profile(conn, key) for key in NOTICE_PROFILES}
+    proposed = {**profiles, role: settings}
+    result = {"changed": [], "personal": [], "unchanged": [], "suggested": []}
+    saved = {}
+    for row in conn.execute("SELECT user_id,category FROM notice_routes"):
+        saved.setdefault(row["user_id"], set()).add(row["category"])
+    schedules = {r[0] for r in conn.execute("SELECT user_id FROM notice_schedules")}
+    scope = "role='customer'" if role in CLIENT_PROFILES else "role!='customer'"
+    for user in conn.execute(f"""SELECT id,name,email,role,is_manager,team_role FROM users
+                              WHERE active=1 AND {scope} ORDER BY name,id"""):
+        roles = notice_roles(conn, user)
+        if role not in roles:
+            continue
+        uid = user["id"]
+        before = merge_profiles(roles, profiles)
+        after = merge_profiles(roles, proposed)
+        personal = saved.get(uid, set())
+        changes = {}
+        for key, channels in after["routes"].items():
+            old = before["routes"][key]
+            if key not in personal and old != channels:
+                changes[key] = {"added": sorted(set(channels) - set(old)),
+                                "removed": sorted(set(old) - set(channels))}
+        exceptions = {}
+        if uid not in schedules and before["immediate"] != after["immediate"]:
+            exceptions = {"added": sorted(set(after["immediate"]) - set(before["immediate"])),
+                          "removed": sorted(set(before["immediate"]) - set(after["immediate"]))}
+        if changes:
+            group = "changed"
+        elif exceptions:
+            group = "suggested"
+        elif personal.issuperset(after["routes"]):
+            group = "personal"
+        else:
+            group = "unchanged"
+        result[group].append(dict(id=uid, name=user["name"], email=user["email"], profile=before["name"],
+                                  routes=changes, immediate=exceptions))
+    digest = hashlib.sha256(json.dumps([role, settings, result], sort_keys=True).encode()).hexdigest()
+    return {"people": result, "preview": digest, "modified": settings != profiles[role]}
+
+
+@app.post("/api/notification-profiles/{role}/preview")
+def preview_standard_profile(role: str, data: StandardUpdate, desk_session: str | None = Cookie(default=None)):
+    require_admin(current_user(desk_session))
+    settings = standard_settings(role, data)
+    with db(sync_billing=False) as conn:
+        conn.execute("BEGIN")
+        if standard_profile(conn, role, editor=True)["revision"] != data.revision:
+            raise HTTPException(409, "Стандарт уже изменён. Обновите страницу и проверьте настройки.")
+        return profile_impact(conn, role, settings)
+
+
+@app.get("/api/notification-profiles")
+def read_standard_profiles(desk_session: str | None = Cookie(default=None)):
+    require_admin(current_user(desk_session))
+    with db(sync_billing=False) as conn:
+        return {key: standard_profile(conn, key, editor=True) for key in NOTICE_PROFILES}
+
+
+@app.put("/api/notification-profiles/{role}")
+def save_standard_profile(role: str, data: StandardUpdate, desk_session: str | None = Cookie(default=None)):
+    admin = current_user(desk_session)
+    require_admin(admin)
+    settings = standard_settings(role, data)
+    with db(sync_billing=False) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = standard_profile(conn, role, editor=True)
+        if current["revision"] != data.revision:
+            raise HTTPException(409, "Стандарт уже изменён. Обновите страницу и проверьте настройки.")
+        if data.preview is not None and data.preview != profile_impact(conn, role, settings)["preview"]:
+            raise HTTPException(409, "Список пользователей изменился. Обновите предпросмотр перед сохранением.")
+        conn.execute("""INSERT OR REPLACE INTO notification_profiles(role,settings,revision,updated_by,updated_at)
+                     VALUES(?,?,?,?,?)""", (role, json.dumps(settings), data.revision + 1, admin["id"], now()))
+        return {"standard": standard_profile(conn, role, editor=True), "personal": notice_settings(conn, admin)}
+
+
+@app.get("/api/notification-preferences")
+def read_notice_settings(desk_session: str | None = Cookie(default=None)):
+    user = current_user(desk_session)
+    with db() as conn:
+        return notice_settings(conn, user)
+
+
+@app.put("/api/notification-preferences")
+def save_notice_settings(data: NoticeUpdate, desk_session: str | None = Cookie(default=None)):
+    user = current_user(desk_session)
+    with db(sync_billing=False) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = notice_settings(conn, user)
+        if set(data.routes) != set(current["groups"]):
+            raise HTTPException(422, "Обновите список событий перед сохранением")
+        if data.schedule is not None:
+            rules = data.schedule.immediate
+            if len(set(rules)) != len(rules) or not set(rules) <= set(current["exceptions"]):
+                raise HTTPException(422, "Проверьте исключения из расписания")
+            if "immediate" not in data.schedule.model_fields_set:
+                data.schedule.immediate = current["schedule"]["immediate"]
+            conn.execute("INSERT OR REPLACE INTO notice_schedules(user_id,settings) VALUES(?,?)",
+                         (user["id"], data.schedule.model_dump_json()))
+        if data.bot_channel != current["bot_channel"]:
+            bot_engine.preference(conn, user, data.bot_channel)
+        if data.email_enabled != current["email_enabled"]:
+            conn.execute("""INSERT INTO email_preferences(user_id,notify,digest,updated_at) VALUES(?,?,?,?)
+                ON CONFLICT(user_id) DO UPDATE SET notify=excluded.notify,updated_at=excluded.updated_at""",
+                (user["id"], int(data.email_enabled), int(user["role"] == "customer"), now()))
+        conn.executemany("""INSERT INTO notice_routes(user_id,category,channels) VALUES(?,?,?)
+            ON CONFLICT(user_id,category) DO UPDATE SET channels=excluded.channels""",
+            [(user["id"], key, json.dumps(sorted(set(values)))) for key, values in data.routes.items()])
+        return notice_settings(conn, user)
+
+
+@app.get("/api/notice-summary")
+def get_notice_summary(desk_session: str | None = Cookie(default=None)):
+    user = current_user(desk_session)
+    with db(sync_billing=False) as conn:
+        brief = conn.execute("SELECT * FROM notice_briefs WHERE user_id=?", (user["id"],)).fetchone()
+        if not brief:
+            return {}
+        groups = notice_schedule.resolve(conn, sys.modules[__name__], user, "banner", json.loads(brief["items"]))
+        if not groups:
+            return {}
+        return {"created_at": brief["created_at"], "title": notice_schedule.summary(groups), "groups": groups}
+
+
+@app.delete("/api/notice-summary")
+def dismiss_notice_summary(created_at: str, desk_session: str | None = Cookie(default=None)):
+    user = current_user(desk_session)
+    with db(sync_billing=False) as conn:
+        conn.execute("DELETE FROM notice_briefs WHERE user_id=? AND created_at=?", (user["id"], created_at))
+    return {"ok": True}
+
+
+def reminder_policy_mode():
+    return os.getenv("BACKGROUND_JOBS", "1").strip() == "0" and os.getenv("INBOX_REMINDERS_ONLY") == "1"
+
+
+def valid_notice(conn, user, target, record, event, channel):
+    guard = event.get("reminder")
+    if channel not in notice_routes(conn, user["id"], event["kind"], guard):
+        return False
+    if not guard:
+        return True
+    for action, recipients in reminder_actions(conn, target, record):
+        if [action["kind"], action["ref_id"], action["since"]] != guard:
+            continue
+        if event["kind"] == "staff_silent":
+            return user["id"] in dispatcher_ids(conn) - recipients
+        if event["kind"] == "customer_silent":
+            return user["id"] in reminder_targets(conn, target, record, {"owner": "team", "kind": "staff_reply"}, None)
+        return user["id"] in recipients
+    return False
+
+
+def notify(conn, user_id, ticket_id, kind, message, after_commit=None, reminder=None, at=None):
     if user_id is None:
         return
     cursor = conn.execute("INSERT INTO notifications(user_id,ticket_id,kind,text,created_at) VALUES(?,?,?,?,?)",
                           (user_id, ticket_id, kind, message, now()))
-    bot_engine.enqueue_notification(conn, user_id, "ticket", ticket_id, kind, message)
+    if notice_schedule.defer(conn, sys.modules[__name__], user_id, "ticket", cursor.lastrowid, kind, reminder, at=at):
+        return
+    routes = notice_routes(conn, user_id, kind, reminder)
+    bot_engine.enqueue_notification(conn, user_id, "ticket", ticket_id, kind, message, reminder=reminder, notification_id=cursor.lastrowid)
     def publish():
-        realtime_bus.publish(user_id, {"type": "notification", "target": "ticket", "record_id": ticket_id, "kind": kind, "text": message})
-        web_push.enqueue(user_id, {"title": f"Заявка №{ticket_id}", "body": message, "url": f"/#ticket/{ticket_id}", "tag": f"ticket-{ticket_id}"})
+        realtime_bus.publish(user_id, {"type": "notification", "target": "ticket", "record_id": ticket_id, "kind": kind, "text": message, "banner": "banner" in routes, "push": "push" in routes})
+        if "push" in routes:
+            web_push.enqueue(user_id, {"title": f"Заявка №{ticket_id}", "body": message, "url": f"/#ticket/{ticket_id}", "tag": f"ticket-{ticket_id}"})
     if after_commit is None:
         publish()
     else:
         after_commit.append(publish)
-    queue_notification_email(conn, user_id, "ticket", ticket_id, kind, message, cursor.lastrowid)
+    queue_notification_email(conn, user_id, "ticket", ticket_id, kind, message, cursor.lastrowid, reminder)
 
 
 def chat_for(conn, chat_id, user):
@@ -1320,14 +1797,23 @@ def chat_message_recipients(conn, chat, user):
     return recipients
 
 
-def notify_chat(conn, user_id, chat_id, kind, message):
+def notify_chat(conn, user_id, chat_id, kind, message, after_commit=None, reminder=None, at=None):
     if user_id is not None:
         cursor = conn.execute("INSERT INTO chat_notifications(user_id,chat_id,kind,text,created_at) VALUES(?,?,?,?,?)",
                               (user_id, chat_id, kind, message, now()))
-        bot_engine.enqueue_notification(conn, user_id, "chat", chat_id, kind, message)
-        realtime_bus.publish(user_id, {"type": "notification", "target": "chat", "record_id": chat_id, "kind": kind, "text": message})
-        web_push.enqueue(user_id, {"title": "Общий чат", "body": message, "url": f"/#chat/{chat_id}", "tag": f"chat-{chat_id}"})
-        queue_notification_email(conn, user_id, "chat", chat_id, kind, message, cursor.lastrowid)
+        if notice_schedule.defer(conn, sys.modules[__name__], user_id, "chat", cursor.lastrowid, kind, reminder, at=at):
+            return
+        routes = notice_routes(conn, user_id, kind, reminder)
+        bot_engine.enqueue_notification(conn, user_id, "chat", chat_id, kind, message, reminder=reminder, notification_id=cursor.lastrowid)
+        def publish():
+            realtime_bus.publish(user_id, {"type": "notification", "target": "chat", "record_id": chat_id, "kind": kind, "text": message, "banner": "banner" in routes, "push": "push" in routes})
+            if "push" in routes:
+                web_push.enqueue(user_id, {"title": "Общий чат", "body": message, "url": f"/#chat/{chat_id}", "tag": f"chat-{chat_id}"})
+        if after_commit is None:
+            publish()
+        else:
+            after_commit.append(publish)
+        queue_notification_email(conn, user_id, "chat", chat_id, kind, message, cursor.lastrowid, reminder)
 
 
 class Credentials(BaseModel):
@@ -1406,6 +1892,15 @@ class TicketCreate(BaseModel):
     effort_minutes: int | None = Field(default=None, ge=1, le=100_000)
     assessment_minutes: int | None = Field(default=None, ge=1, le=100_000)
     estimate_note: str = Field(default="", max_length=3000)
+
+
+class TicketEdit(BaseModel):
+    model_config = {"extra": "forbid"}
+    updated_at: str
+    title: str = Field(min_length=3, max_length=140)
+    description: str = Field(min_length=5, max_length=10000)
+    service_type: str = Field(max_length=87, pattern=r"^(development|new_development|integration|support|maintenance|consultation|other|custom:\S[^\r\n]{0,79})$")
+    priority: Literal["low", "normal", "high", "urgent"]
 
 
 class PriorityChange(BaseModel):
@@ -1716,8 +2211,8 @@ def issue_session(conn, user, response):
 
 
 def billing_enabled() -> bool:
-    """Раздел биллинга включается флагом BILLING_ENABLED=1, пока он не готов — выключен."""
-    return os.getenv("BILLING_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
+    """По умолчанию кабинет включает Service Desk и биллинг."""
+    return os.getenv("BILLING_ENABLED", "1").strip().lower() in ("1", "true", "yes", "on")
 
 
 AUTH_RATE_LIMITS: dict[str, list[float]] = {}
@@ -1848,6 +2343,11 @@ def script():
     return FileResponse(ROOT / "web" / "main.js", media_type="text/javascript", headers=NO_CACHE)
 
 
+@app.get("/dashboard.js")
+def dashboard_script():
+    return FileResponse(ROOT / "web" / "dashboard.js", media_type="text/javascript", headers=NO_CACHE)
+
+
 @app.get("/team.js")
 def team_script():
     return FileResponse(ROOT / "web" / "team.js", media_type="text/javascript", headers=NO_CACHE)
@@ -1950,7 +2450,7 @@ def push_test(desk_session: str | None = Cookie(default=None)):
     with db() as conn:
         devices = conn.execute("SELECT COUNT(*) FROM push_subscriptions WHERE user_id=?", (user["id"],)).fetchone()[0]
     if devices:
-        web_push.enqueue(user["id"], {"title": "Линия", "body": "Уведомления на этом устройстве работают", "url": "/", "tag": "push-test"})
+        web_push.enqueue(user["id"], {"title": "EdVion Desk", "body": "Уведомления на этом устройстве работают", "url": "/", "tag": "push-test"})
     return {"devices": devices}
 
 
@@ -2158,12 +2658,73 @@ def read_staff_avatar(staff_id: int, desk_session: str | None = Cookie(default=N
                         headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
-@app.get("/api/notifications")
-def notifications(desk_session: str | None = Cookie(default=None)):
+@app.get("/api/counters")
+def unified_counters(desk_session: str | None = Cookie(default=None)):
+    """Single source of truth for sidebar and tab counters."""
     user = current_user(desk_session)
     with db() as conn:
+        if user["role"] == "customer":
+            org = customer_organization(conn, user["id"])
+            if org:
+                tickets_open = conn.execute(
+                    """SELECT COUNT(*) FROM tickets
+                       WHERE status NOT IN ('closed')
+                         AND (customer_id=? OR (organization_id=? AND visibility='organization'))""",
+                    (user["id"], org["id"]),
+                ).fetchone()[0]
+            else:
+                tickets_open = conn.execute(
+                    "SELECT COUNT(*) FROM tickets WHERE status NOT IN ('closed') AND customer_id=?",
+                    (user["id"],),
+                ).fetchone()[0]
+            tickets_mine = tickets_open
+            tasks_open = 0
+        else:
+            if user["role"] == "admin" or user["is_manager"]:
+                tickets_open = conn.execute(
+                    "SELECT COUNT(*) FROM tickets WHERE status NOT IN ('closed')"
+                ).fetchone()[0]
+            else:
+                tickets_open = conn.execute(
+                    """SELECT COUNT(*) FROM tickets
+                       WHERE status NOT IN ('closed')
+                         AND (assignee_id=? OR id IN (SELECT ticket_id FROM ticket_participants WHERE user_id=?))""",
+                    (user["id"], user["id"]),
+                ).fetchone()[0]
+            tickets_mine = conn.execute(
+                "SELECT COUNT(*) FROM tickets WHERE status NOT IN ('closed') AND assignee_id=?",
+                (user["id"],),
+            ).fetchone()[0]
+            tasks_open = conn.execute(
+                "SELECT COUNT(*) FROM team_tasks WHERE status NOT IN ('done', 'cancelled') AND owner_id=?",
+                (user["id"],),
+            ).fetchone()[0]
+        unread_notifications = conn.execute(
+            "SELECT COUNT(*) FROM notifications WHERE user_id=? AND read_at IS NULL",
+            (user["id"],),
+        ).fetchone()[0]
+        unread_chats = conn.execute(
+            "SELECT COUNT(*) FROM chat_notifications WHERE user_id=? AND read_at IS NULL",
+            (user["id"],),
+        ).fetchone()[0]
+    return {
+        "tickets_open": tickets_open,
+        "tickets_mine": tickets_mine,
+        "tasks_open": tasks_open,
+        "unread_notifications": unread_notifications,
+        "unread_chats": unread_chats,
+    }
+
+
+@app.get("/api/notifications")
+def notifications(limit: int = 100, offset: int = 0, desk_session: str | None = Cookie(default=None)):
+    user = current_user(desk_session)
+    safe_limit = max(1, min(limit, 500))
+    safe_offset = max(0, offset)
+    with db() as conn:
         rows = conn.execute("""SELECT n.id,n.ticket_id,n.kind,n.text,n.created_at,n.read_at
-            FROM notifications n WHERE n.user_id=? ORDER BY n.id DESC LIMIT 100""", (user["id"],)).fetchall()
+            FROM notifications n WHERE n.user_id=? ORDER BY n.id DESC LIMIT ? OFFSET ?""",
+            (user["id"], safe_limit, safe_offset)).fetchall()
         visible = []
         for row in rows:
             try:
@@ -2188,11 +2749,14 @@ def read_notification(notification_id: int, desk_session: str | None = Cookie(de
 
 
 @app.get("/api/chat-notifications")
-def chat_notifications(desk_session: str | None = Cookie(default=None)):
+def chat_notifications(limit: int = 100, offset: int = 0, desk_session: str | None = Cookie(default=None)):
     user = current_user(desk_session)
+    safe_limit = max(1, min(limit, 500))
+    safe_offset = max(0, offset)
     with db() as conn:
         rows = conn.execute("""SELECT id,chat_id,kind,text,created_at,read_at FROM chat_notifications
-            WHERE user_id=? ORDER BY id DESC LIMIT 100""", (user["id"],)).fetchall()
+            WHERE user_id=? ORDER BY id DESC LIMIT ? OFFSET ?""",
+            (user["id"], safe_limit, safe_offset)).fetchall()
         visible = []
         for row in rows:
             try:
@@ -2216,6 +2780,164 @@ def read_chat_notification(notification_id: int, desk_session: str | None = Cook
     return {"ok": True}
 
 
+def communication_state(conn, source, record, user, estimate=None, *, history=True):
+    """Only public turns count. Reading, editing metadata or leaving a note never answers a client."""
+    ticket = source == "ticket"
+    rid = record["id"]
+    staff = user["role"] != "customer"
+    if ticket and record["status"] == "closed":
+        return {}
+    approvals = []
+    waiting = None
+    if ticket:
+        if estimate:
+            state = estimate["state"]
+            if state == "pending":
+                approvals.append(("estimate", "customer", estimate["pm_reviewed_at"] or estimate["created_at"], estimate["id"]))
+            elif staff and state == "pending_pm":
+                approvals.append(("pm_estimate", "pm", estimate["created_at"], estimate["id"]))
+            elif staff and state in ("pm_revision_requested", "revision_requested"):
+                approvals.append(("revision", "executor", estimate["decided_at"] or estimate["created_at"], estimate["id"]))
+        for req in conn.execute("""SELECT id,state,created_at,pm_decided_at FROM hour_requests
+                WHERE ticket_id=? AND (state='pending_pm' OR (state='pending' AND bill_customer=1))""", (rid,)):
+            if req["state"] == "pending":
+                approvals.append(("hours", "customer", req["pm_decided_at"] or req["created_at"], req["id"]))
+            elif staff:
+                approvals.append(("pm_hours", "pm", req["created_at"], req["id"]))
+        if record["status"] in ("done", "waiting"):
+            event = conn.execute("""SELECT id,created_at FROM ticket_events WHERE ticket_id=?
+                AND kind IN ('status','admin_status','admin_status_correction','admin_correction')
+                AND new_value=? ORDER BY id DESC LIMIT 1""", (rid, record["status"])).fetchone()
+            since = event["created_at"] if event else record["created_at"]
+            if record["status"] == "done":
+                approvals.append(("acceptance", "customer", since, event["id"] if event else 0))
+            else:
+                waiting = since
+    def action(kind, owner, since, ref):
+        item = {"kind": kind, "owner": owner, "since": since}
+        if not history:
+            item["ref_id"] = ref
+        elif staff:
+            previous = reminder_progress(conn, source, rid, kind, ref)
+            if previous:
+                item["reminders"] = dict(previous)
+        return item
+
+    result = {"approvals": [action(*approval) for approval in approvals]}
+    table = "messages" if ticket else "chat_messages"
+    turns = conn.execute(f"""SELECT m.id,m.created_at,u.role='customer' AS incoming
+        FROM {table} m JOIN users u ON u.id=m.author_id
+        WHERE m.{source}_id=? ORDER BY m.id DESC""", (rid,))
+    last = turns.fetchone()
+    if last and not ticket and conn.execute(
+            "SELECT 1 FROM chat_ticket_links WHERE chat_id=? AND source_message_id=?", (rid, last["id"])).fetchone():
+        return result
+    resolution = conn.execute("SELECT token FROM communication_resolutions WHERE source=? AND ref=?",
+                              (source, rid)).fetchone()
+    cutoff = int(resolution["token"].split("/", 1)[0]) if resolution else 0
+    if waiting and (not last or waiting > last["created_at"]):
+        owner, since = "customer", waiting
+        ref = event["id"] if event else 0
+    elif last:
+        owner = "team" if last["incoming"] else "customer"
+        since, ref = last["created_at"], -last["id"]
+        for turn in turns:
+            if turn["incoming"] != last["incoming"] or (turn["id"] <= cutoff < last["id"]):
+                break
+            since, ref = turn["created_at"], -turn["id"]
+        if waiting and owner == "customer":
+            if waiting >= since:
+                since, ref = waiting, event["id"] if event else 0
+        if owner == "customer" and any(o == "customer" and s >= last["created_at"] for _, o, s, _ in approvals):
+            return result
+    elif ticket and record["status"] == "new" and not record["first_staff_response_at"] and not estimate:
+        owner, since, ref = "team", record["created_at"], 0
+    else:
+        return result
+    anchor = waiting or (last["created_at"] if last else since)
+    token = f"{last['id'] if last else 0}/{owner}/{anchor}"
+    hidden = resolution and resolution["token"] == token
+    if staff:
+        result["token"] = token
+    if not hidden:
+        reply = action("answer" if owner == "customer" else "staff_reply", owner, since, ref)
+        if history:
+            reply.pop("kind")
+        result["reply"] = reply
+        if ticket and since == record["created_at"]:
+            result["reply"]["from_creation"] = True
+    return result
+
+
+class ReplyResolution(BaseModel):
+    token: str
+    resolved: bool
+
+
+@app.patch("/api/communication-replies/{source}/{rid}")
+def resolve_communication_reply(source: Literal["chat", "ticket"], rid: int, data: ReplyResolution,
+                                desk_session: str | None = Cookie(default=None)):
+    user = current_user(desk_session)
+    require_staff(user)
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        ticket = source == "ticket"
+        record = ticket_for(conn, rid, user) if ticket else chat_for(conn, rid, user)
+        current = communication_state(conn, source, record, user, latest_estimate(conn, rid) if ticket else None)
+        if record["id"] != rid or not current.get("token") or current["token"] != data.token:
+            raise HTTPException(409, "Переписка изменилась. Проверьте последнее сообщение.")
+        conn.execute("DELETE FROM communication_resolutions WHERE source=? AND ref=?", (source, rid))
+        if data.resolved:
+            conn.execute("""INSERT INTO communication_resolutions(source,ref,token,actor_id,created_at)
+                VALUES(?,?,?,?,?)""", (source, rid, data.token, user["id"], now()))
+        return {"resolved": data.resolved}
+
+
+@app.get("/api/communication-feed")
+def communication_feed(space: str, q: str = "", offset: int = 0, desk_session: str | None = Cookie(default=None)):
+    """Read-only timeline. Opening a space never acknowledges individual threads."""
+    user = current_user(desk_session)
+    kind, _, key = space.partition("-")
+    if kind not in ("org", "user") or not key.isdecimal() or len(key) > 18 or offset < 0:
+        raise HTTPException(422, "Некорректный клиент или страница")
+    scope = "organization_id=?" if kind == "org" else "organization_id IS NULL AND customer_id=?"
+    with db() as conn:
+        ids = {"ticket": [], "chat": []}
+        for source, table in (("ticket", "tickets"), ("chat", "chats")):
+            for row in conn.execute(f"SELECT id FROM {table} WHERE {scope}", (int(key),)).fetchall():
+                ref = row["id"]
+                try:
+                    if source == "ticket":
+                        ticket_for(conn, ref, user, write=False)
+                    elif chat_for(conn, ref, user)["id"] != ref:
+                        continue
+                except HTTPException as error:
+                    if error.status_code != 404:
+                        raise
+                    continue
+                ids[source].append(ref)
+        parts, args = [], []
+        for source, table in (("ticket", "messages"), ("chat", "chat_messages")):
+            if not ids[source]:
+                continue
+            marks = ",".join("?" for _ in ids[source])
+            for relation, field, category in ((table, "body", "message"), ("attachments", "filename", "file")):
+                parts.append(f"""SELECT '{source}' AS source, m.{source}_id AS ref,
+                    '{category}' AS category, m.id AS id, m.created_at AS created_at, CASE WHEN ?='customer' AND u.role!='customer' THEN ? ELSE u.name END AS author, m.{field} AS body
+                    FROM {relation} m JOIN users u ON u.id=m.author_id
+                    WHERE m.{source}_id IN ({marks})""")
+                args.extend([user["role"], SUPPORT_NAME, *ids[source]])
+        if not parts:
+            return []
+        sql = " UNION ALL ".join(parts)
+        if q.strip():
+            conn.create_function("fold_text", 1, lambda s: (s or "").casefold())
+            sql = f"SELECT * FROM ({sql}) WHERE instr(fold_text(body),?)"
+            args.append(q.strip().casefold())
+        return [dict(row) for row in conn.execute(
+            sql + " ORDER BY created_at DESC, source, category, id DESC LIMIT 51 OFFSET ?", [*args, offset])]
+
+
 @app.get("/api/chats")
 def chats(desk_session: str | None = Cookie(default=None)):
     user = current_user(desk_session)
@@ -2233,7 +2955,8 @@ def chats(desk_session: str | None = Cookie(default=None)):
             rows = conn.execute(sql + " WHERE c.assignee_id=? ORDER BY c.updated_at DESC", (user["id"],)).fetchall()
         else:
             rows = conn.execute(sql + " ORDER BY c.updated_at DESC").fetchall()
-        return [customer_record(conn, row, user) for row in rows]
+        return [dict(customer_record(conn, row, user), attention=communication_state(conn, "chat", row, user))
+                for row in rows]
 
 
 @app.post("/api/chats", status_code=201)
@@ -2421,9 +3144,12 @@ def update_meeting_summary(entry_id: int, data: MeetingSummaryUpdate, desk_sessi
 
 @app.get("/api/service-entries")
 def list_service_entries(client_type: Literal["org", "user"] | None = None, client_id: int | None = None,
-                         unbilled: bool = False, desk_session: str | None = Cookie(default=None)):
+                         unbilled: bool = False, limit: int = 200, offset: int = 0,
+                         desk_session: str | None = Cookie(default=None)):
     user = current_user(desk_session)
     require_staff(user)
+    safe_limit = max(1, min(limit, 1000))
+    safe_offset = max(0, offset)
     with db() as conn:
         conds, params = ["s.is_billable=1"], []
         if client_type and client_id is not None:
@@ -2433,8 +3159,8 @@ def list_service_entries(client_type: Literal["org", "user"] | None = None, clie
         if unbilled:
             conds.append("s.act_invoice_id IS NULL")
         where = f" WHERE {' AND '.join(conds)}" if conds else ""
-        rows = conn.execute(f"{SERVICE_ENTRY_SELECT}{where} ORDER BY s.occurred_at DESC, s.id DESC LIMIT 200",
-                            params).fetchall()
+        rows = conn.execute(f"{SERVICE_ENTRY_SELECT}{where} ORDER BY s.occurred_at DESC, s.id DESC LIMIT ? OFFSET ?",
+                            [*params, safe_limit, safe_offset]).fetchall()
         return [dict(row) for row in rows]
 
 
@@ -2529,7 +3255,7 @@ def add_chat_message(chat_id: int, data: MessageCreate, desk_session: str | None
         return add_chat_message_service(conn, user, chat_id, data)
 
 
-def add_chat_message_service(conn, user, chat_id: int, data: MessageCreate):
+def add_chat_message_service(conn, user, chat_id: int, data: MessageCreate, *, skip_bitrix: bool = False):
     body = data.body.strip()
     if not body:
         raise HTTPException(422, "Введите сообщение")
@@ -2543,6 +3269,8 @@ def add_chat_message_service(conn, user, chat_id: int, data: MessageCreate):
     stamp = now()
     cursor = conn.execute("INSERT INTO chat_messages(chat_id,author_id,body,request_id,created_at,reply_to_id) VALUES(?,?,?,?,?,?)",
                           (chat_id, user["id"], body, data.request_id, stamp, reply_to))
+    if not skip_bitrix:
+        bitrix_sync.enqueue_chat_message(conn, chat_id, cursor.lastrowid)
     conn.execute("UPDATE chats SET updated_at=? WHERE id=?", (stamp, chat_id))
     mark_read(conn, "chat", chat_id, user["id"], cursor.lastrowid)
     for recipient in chat_message_recipients(conn, chat, user):
@@ -2673,7 +3401,12 @@ def customers(desk_session: str | None = Cookie(default=None)):
 def tickets(desk_session: str | None = Cookie(default=None)):
     user = current_user(desk_session)
     with db() as conn:
-        sql = """SELECT t.*, c.name AS customer_name, COALESCE(o.name,cp.company_name) AS customer_company, a.name AS assignee_name,
+        preview = """(SELECT substr(m.body,1,160) FROM messages m
+                        WHERE m.ticket_id=t.id ORDER BY m.id DESC LIMIT 1) AS last_message,"""
+        if user["role"] != "customer":
+            preview += """(SELECT n.created_at FROM ticket_internal_notes n
+                            WHERE n.ticket_id=t.id ORDER BY n.id DESC LIMIT 1) AS last_note_at,"""
+        sql = f"""SELECT t.*, {preview} c.name AS customer_name, COALESCE(o.name,cp.company_name) AS customer_company, a.name AS assignee_name,
             creator.name AS created_by_name
             FROM tickets t JOIN users c ON c.id=t.customer_id
             LEFT JOIN customer_profiles cp ON cp.user_id=c.id
@@ -2683,14 +3416,17 @@ def tickets(desk_session: str | None = Cookie(default=None)):
         if user["role"] == "customer":
             rows = conn.execute(sql + " WHERE (t.customer_id=? AND t.visibility!='organization') OR (t.visibility='organization' AND t.organization_id IN (SELECT organization_id FROM organization_members WHERE user_id=?)) ORDER BY t.updated_at DESC,t.id DESC", (user["id"], user["id"])).fetchall()
         elif user["role"] == "employee" and not user["is_manager"]:
-            rows = conn.execute(sql + " WHERE t.assignee_id=? OR t.id IN (SELECT ticket_id FROM ticket_participants WHERE user_id=?) ORDER BY t.updated_at DESC,t.id DESC", (user["id"], user["id"])).fetchall()
+            rows = conn.execute(sql + f""" WHERE t.assignee_id=:me
+                OR t.id IN (SELECT ticket_id FROM ticket_participants WHERE user_id=:me)
+                OR ({PROJECT_ESTIMATE_SCOPE}) ORDER BY t.updated_at DESC,t.id DESC""",
+                {"me": user["id"]}).fetchall()
         else:
             rows = conn.execute(sql + " ORDER BY t.updated_at DESC,t.id DESC").fetchall()
         result = []
         for row in rows:
             item = ticket_dict(row)
             estimate = latest_estimate(conn, row["id"])
-            if user["role"] == "customer" and estimate and estimate["state"] == "pending_pm":
+            if user["role"] == "customer" and estimate and estimate["state"] in ("pending_pm", "pm_revision_requested"):
                 estimate = None
             item["estimate_state"] = estimate["state"] if estimate else None
             item["estimate_amount_rub"] = estimate["amount_rub"] if estimate else None
@@ -2710,6 +3446,7 @@ def tickets(desk_session: str | None = Cookie(default=None)):
                 item["next_step"] = customer_next_step(item, estimate, conn, user)
                 item["can_decide"] = customer_can_decide(conn, row, user)
                 item["can_write"] = customer_can_write_ticket(conn, row, user)
+            item["attention"] = communication_state(conn, "ticket", row, user, estimate)
             result.append(customer_record(conn, item, user))
     return result
 
@@ -2727,7 +3464,10 @@ def work_queue(desk_session: str | None = Cookie(default=None)):
             (SELECT effort_minutes FROM estimates WHERE ticket_id=t.id ORDER BY version DESC LIMIT 1) AS effort_minutes,
             (SELECT 1 FROM hour_requests WHERE ticket_id=t.id AND state='pending' LIMIT 1) AS pending_hours,
             (SELECT MAX(count) FROM customer_reminders WHERE ticket_id=t.id
-                AND kind=CASE t.status WHEN 'waiting' THEN 'answer' WHEN 'done' THEN 'acceptance' END) AS reminders_sent
+                AND kind=CASE t.status WHEN 'waiting' THEN 'answer' WHEN 'done' THEN 'acceptance' END
+                AND ref_id=COALESCE((SELECT id FROM ticket_events WHERE ticket_id=t.id
+                    AND kind IN ('status','admin_status','admin_status_correction','admin_correction')
+                    AND new_value=t.status ORDER BY id DESC LIMIT 1),0)) AS reminders_sent
             FROM tickets t JOIN users c ON c.id=t.customer_id LEFT JOIN users a ON a.id=t.assignee_id
             WHERE t.status!='closed' AND (?=1 OR t.assignee_id=? OR EXISTS (SELECT 1 FROM ticket_participants p WHERE p.ticket_id=t.id AND p.user_id=?))""",
             (int(user["role"] == "admin" or user["is_manager"]), user["id"], user["id"])).fetchall()
@@ -2757,7 +3497,7 @@ def work_queue(desk_session: str | None = Cookie(default=None)):
             action, priority = "Ожидаем приёмки результата", 3
         else:
             action, priority = "Продолжить работу", 2
-        if priority >= 2 and (row["reminders_sent"] or 0) >= reminder_settings()["max"]:
+        if priority >= 2 and 0 < reminder_settings()["max"] <= (row["reminders_sent"] or 0):
             action = ("Заказчик не принимает работу — уточните или закройте" if row["status"] == "done"
                       else "Заказчик молчит — предложите закрыть заявку")
             priority = 2
@@ -2928,6 +3668,75 @@ def request_owner_help(ticket_id: int, desk_session: str | None = Cookie(default
         return {"message": "Запрос передан менеджеру. Он назначит владельца или восстановит его доступ"}
 
 
+class IntakeFields(BaseModel):
+    model_config = {"extra": "forbid", "str_strip_whitespace": True}
+    source: Literal["unknown", "desk", "telegram", "max", "bitrix", "meeting", "other"] = "unknown"
+    outcome: str = Field(default="", max_length=1500)
+    plan: Literal["unknown", "current", "later"] = "unknown"
+    inputs: Literal["unknown", "ready", "waiting"] = "unknown"
+    note: str = Field(default="", max_length=1500)
+
+
+class IntakeUpdate(IntakeFields):
+    version: str
+    deal: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,17}$|^$")
+
+
+def intake_context(ticket):
+    stamp = datetime.fromisoformat(ticket["created_at"])
+    month = stamp.replace(tzinfo=stamp.tzinfo or timezone.utc).astimezone(timezone(timedelta(hours=3))).strftime("%Y-%m")
+    client = f"org-{ticket['organization_id']}" if ticket["organization_id"] else f"user-{ticket['customer_id']}"
+    return client, month
+
+
+def intake_info(conn, ticket, user):
+    key, month = intake_context(ticket)
+    row = conn.execute("""SELECT i.*,u.name FROM ticket_intake i JOIN users u ON u.id=i.actor_id
+                          WHERE ticket_id=?""", (ticket["id"],)).fetchone()
+    lead = bool(user["role"] == "admin" or user["is_manager"] or conn.execute(
+        "SELECT 1 FROM client_team WHERE user_id=? AND customer_id=? AND responsibility='project_manager'",
+        (user["id"], ticket["customer_id"])).fetchone())
+    deal = conn.execute("SELECT * FROM monthly_deal_refs WHERE client_key=? AND month=?", (key,month)).fetchone() if lead else None
+    managers = [r[0] for r in conn.execute("""SELECT u.name FROM client_team c JOIN users u ON u.id=c.user_id
+        WHERE customer_id=? AND responsibility='project_manager' AND u.active=1 ORDER BY u.id""", (ticket["customer_id"],))]
+    fields = json.loads(row["payload"]) if row else IntakeFields().model_dump()
+    version = [ticket["id"],key,month,row["revision"] if row else 0,deal["revision"] if deal else 0,lead]
+    return dict(**fields, month=month, lead=lead, managers=managers,
+                deal=(deal["deal"] if deal else "") if lead else None,
+                updated_by=row["name"] if row else None, updated_at=row["updated_at"] if row else None,
+                version=hashlib.sha256(json.dumps(version).encode()).hexdigest())
+
+
+@app.put("/api/tickets/{ticket_id}/intake")
+def save_intake(ticket_id: int, data: IntakeUpdate, desk_session: str | None = Cookie(default=None)):
+    user = current_user(desk_session)
+    require_staff(user)
+    with db(sync_billing=False) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        ticket = ticket_for(conn, ticket_id, user, write=False)
+        current = intake_info(conn, ticket, user)
+        if not current["lead"]:
+            ticket_for(conn, ticket_id, user)
+            if data.deal is not None or any(getattr(data,k)!=current[k] for k in ("source","outcome","plan")):
+                raise HTTPException(403, "Регистрацию изменяет руководитель проекта")
+        if data.version != current["version"]:
+            raise HTTPException(409, "Данные заявки или сделки изменились. Обновите карточку.")
+        if data.inputs == "waiting" and not data.note:
+            raise HTTPException(422, "Укажите, какие данные или доступы нужны")
+        stamp = now()
+        fields = data.model_dump(exclude={"version","deal"})
+        conn.execute("""INSERT INTO ticket_intake VALUES(?,?,1,?,?)
+            ON CONFLICT(ticket_id) DO UPDATE SET payload=excluded.payload,revision=revision+1,
+            actor_id=excluded.actor_id,updated_at=excluded.updated_at""",
+            (ticket_id,json.dumps(fields,ensure_ascii=False),user["id"],stamp))
+        if current["lead"] and data.deal is not None and data.deal != current["deal"]:
+            conn.execute("""INSERT INTO monthly_deal_refs VALUES(?,?,?,1,?,?)
+                ON CONFLICT(client_key,month) DO UPDATE SET deal=excluded.deal,revision=revision+1,
+                actor_id=excluded.actor_id,updated_at=excluded.updated_at""",
+                (*intake_context(ticket),data.deal,user["id"],stamp))
+        return intake_info(conn, ticket, user)
+
+
 @app.get("/api/tickets/{ticket_id}")
 def get_ticket(ticket_id: int, desk_session: str | None = Cookie(default=None)):
     user = current_user(desk_session)
@@ -2968,8 +3777,11 @@ def get_ticket(ticket_id: int, desk_session: str | None = Cookie(default=None)):
             item["participation"] = membership
             item["can_write"] = (user["role"] == "admin" or bool(user["is_manager"]) or ticket["assignee_id"] == user["id"]
                                  or (membership == "executor" and team_management.has_permission(conn, user, "tasks")))
-        active_estimates = [e for e in estimates if user["role"] != "customer" or e["state"] != "pending_pm"]
+        active_estimates = [e for e in estimates if user["role"] != "customer" or e["state"] not in ("pending_pm", "pm_revision_requested")]
         latest_est = active_estimates[0] if active_estimates else None
+        if user["role"] != "customer":
+            item["can_review_estimate"] = bool(latest_est and latest_est["state"] == "pending_pm"
+                and ticket["status"] != "closed" and can_review_estimate(conn, ticket_id, user, latest_est))
         item["can_rate"] = user["role"] == "customer" and ticket["customer_id"] == user["id"] and ticket["status"] in ("done", "closed")
         item["estimate_state"] = latest_est["state"] if latest_est else None
         item["estimate_amount_rub"] = latest_est["amount_rub"] if latest_est else None
@@ -3029,6 +3841,10 @@ def get_ticket(ticket_id: int, desk_session: str | None = Cookie(default=None)):
                 rec["note"] = rec["client_note"]
             formatted_estimates.append(rec)
 
+        if user["role"] == "admin" and billing_enabled():
+            item["settlement"] = settlement_data(conn, ticket_id)
+        if user["role"] != "customer":
+            item["intake"] = intake_info(conn, ticket, user)
         public_item = customer_record(conn, item, user)
         return {"ticket": public_item, "messages": [message_dict(x, user) for x in messages],
             "meeting_summaries": [customer_record(conn, x, user) for x in summaries], "read_state": reads,
@@ -3098,9 +3914,12 @@ def create_estimate(ticket_id: int, data: EstimateCreate, desk_session: str | No
             for recipient in customer_recipients(conn, ticket):
                 notify(conn, recipient, ticket_id, "estimate", text)
         else:
-            dispatchers = conn.execute("SELECT id FROM users WHERE (role='admin' OR is_manager=1) AND active=1").fetchall()
-            for d in dispatchers:
-                notify(conn, d["id"], ticket_id, "estimate_pm",
+            reviewers = dispatcher_ids(conn) | {r["user_id"] for r in conn.execute("""
+                SELECT ct.user_id FROM client_team ct JOIN users u ON u.id=ct.user_id
+                WHERE ct.customer_id=? AND ct.responsibility='project_manager'
+                  AND u.active=1 AND u.role='employee' AND u.id!=?""", (ticket["customer_id"], user["id"]))}
+            for reviewer in reviewers:
+                notify(conn, reviewer, ticket_id, "estimate_pm",
                        f"Оценка по заявке №{ticket_id} ({fmt_hours(data.effort_minutes)}) ожидает проверки PM")
 
         return dict(conn.execute("SELECT * FROM estimates WHERE id=?", (estimate_id,)).fetchone())
@@ -3109,20 +3928,23 @@ def create_estimate(ticket_id: int, data: EstimateCreate, desk_session: str | No
 @app.post("/api/tickets/{ticket_id}/estimates/{estimate_id}/pm-review")
 def pm_review_estimate(ticket_id: int, estimate_id: int, data: EstimatePmReview, desk_session: str | None = Cookie(default=None)):
     user = current_user(desk_session)
-    require_dispatcher(user)
+    require_staff(user)
     with db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        ticket = ticket_for(conn, ticket_id, user)
+        estimate = conn.execute("SELECT * FROM estimates WHERE id=? AND ticket_id=?", (estimate_id, ticket_id)).fetchone()
+        if not can_review_estimate(conn, ticket_id, user, estimate):
+            raise HTTPException(403, "Проверять чужие оценки может руководитель этого проекта или диспетчер")
+        ticket = ticket_for(conn, ticket_id, user, write=False)
         if ticket["status"] == "closed":
             raise HTTPException(409, "Заявка закрыта")
-        estimate = conn.execute("SELECT * FROM estimates WHERE id=? AND ticket_id=?", (estimate_id, ticket_id)).fetchone()
         if not estimate or estimate["state"] != "pending_pm":
             raise HTTPException(409, "Оценка не ожидает проверки PM")
 
         stamp = now()
         if data.action == "reject_to_performer":
-            conn.execute("UPDATE estimates SET state='pm_revision_requested',customer_comment=?,decided_at=? WHERE id=?",
-                         (data.comment.strip() or "Требуется пересмотр оценки", stamp, estimate_id))
+            conn.execute("""UPDATE estimates SET state='pm_revision_requested',customer_comment=?,decided_at=?,
+                         pm_reviewed_by=?,pm_reviewed_at=? WHERE id=?""",
+                         (data.comment.strip() or "Требуется пересмотр оценки", stamp, user["id"], stamp, estimate_id))
             conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (stamp, ticket_id))
             if ticket["assignee_id"]:
                 notify(conn, ticket["assignee_id"], ticket_id, "estimate_pm_revision",
@@ -3398,6 +4220,37 @@ def change_priority(ticket_id: int, data: PriorityChange, desk_session: str | No
         if webhook is not None:
             dispatch_webhooks("ticket.priority_changed", webhook, conn=conn)
         result = customer_record(conn, ticket_for(conn, ticket_id, user), user)
+    for callback in after_commit:
+        callback()
+    return result
+
+
+@app.patch("/api/tickets/{ticket_id}")
+def edit_ticket(ticket_id: int, data: TicketEdit, desk_session: str | None = Cookie(default=None)):
+    user = current_user(desk_session)
+    require_dispatcher(user)
+    fields = {"title": data.title.strip(), "description": data.description.strip(),
+              "service_type": data.service_type.strip()}
+    if len(fields["title"]) < 3 or len(fields["description"]) < 5:
+        raise HTTPException(422, "Введите название от 3 и описание от 5 символов")
+    after_commit = []
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        ticket = ticket_for(conn, ticket_id, user)
+        if ticket["updated_at"] != data.updated_at:
+            raise HTTPException(409, "Заявка изменилась. Скопируйте свои правки и обновите страницу перед сохранением.")
+        if data.priority != ticket["priority"]:
+            event = _apply_ticket_priority(conn, ticket_id, data.priority, user, after_commit)
+            if event:
+                dispatch_webhooks("ticket.priority_changed", event, conn=conn)
+        changed = [key for key, value in fields.items() if ticket[key] != value]
+        if changed:
+            stamp = now()
+            conn.execute("UPDATE tickets SET title=?,description=?,service_type=?,updated_at=? WHERE id=?",
+                         (fields["title"], fields["description"], fields["service_type"], stamp, ticket_id))
+            conn.execute("""INSERT INTO ticket_events(ticket_id,actor_id,kind,new_value,created_at)
+                            VALUES(?,?,'edited',?,?)""", (ticket_id, user["id"], ",".join(changed), stamp))
+        result = ticket_dict(ticket_for(conn, ticket_id, user))
     for callback in after_commit:
         callback()
     return result
@@ -4185,6 +5038,7 @@ async def add_chat_attachment(chat_id: int, file: UploadFile = File(...),
             cursor = conn.execute("""INSERT INTO attachments(chat_id,chat_message_id,author_id,filename,stored_name,
                 content_type,size,created_at) VALUES(?,?,?,?,?,?,?,?)""",
                 (chat_id, message_id, user["id"], filename, stored_name, content_type, size, now()))
+            bitrix_sync.enqueue_chat_attachment(conn, chat_id, cursor.lastrowid)
             conn.execute("UPDATE chats SET updated_at=? WHERE id=?", (now(), chat_id))
             chat = chat_for(conn, chat_id, user)
             for recipient in chat_message_recipients(conn, chat, user):
@@ -4522,6 +5376,8 @@ def calculate_analytics(conn, filters=None):
         "avg_response_minutes": round(sum(response_times) / len(response_times), 1) if response_times else None,
         "avg_resolution_hours": round(sum(resolution_times) / len(resolution_times), 1) if resolution_times else None,
         **sla_percentages,
+        "response_count": len(response_times),
+        **{f"sla_{key}_total": detail["total"] for key, detail in sla_details.items()},
         "sla_details": sla_details,
         "avg_csat": round(sum(ratings) / len(ratings), 1) if ratings else None,
         "total_ratings": len(ratings),
@@ -4570,10 +5426,12 @@ def add_internal_note(ticket_id: int, data: InternalNoteCreate, desk_session: st
             "author_name": user["name"], "author_role": user["role"],
             "body": body, "created_at": stamp
         }
-        staff_ids = [r["id"] for r in conn.execute("SELECT id FROM users WHERE role IN ('employee', 'admin') AND active=1").fetchall()]
-        realtime_bus.broadcast(staff_ids, {
-            "type": "internal_note", "ticket_id": ticket_id, "note": note_payload
-        })
+        staff_ids = [r["id"] for r in conn.execute("""
+            SELECT id FROM users WHERE active=1 AND role IN ('employee','admin')
+            AND (role='admin' OR is_manager=1 OR id=? OR id IN
+                 (SELECT user_id FROM ticket_participants WHERE ticket_id=?))
+        """, (ticket["assignee_id"], ticket_id))]
+        realtime_bus.broadcast(staff_ids, {"type": "internal_note", "ticket_id": ticket_id})
         dispatch_webhooks("internal_note.created", {
             "event": "internal_note.created",
             "ticket_id": ticket_id,
@@ -5884,11 +6742,256 @@ def generate_document_html(doc: dict, client: dict, items: list[dict], performer
 </html>"""
 
 
+@app.get("/api/billing/attention")
+def billing_attention(desk_session: str | None = Cookie(default=None)):
+    """Pending documents for the home page, independent of billing table pagination."""
+    user = current_user(desk_session)
+    customer = user["role"] == "customer"
+    if not customer:
+        require_finance(user)
+    with db() as conn:
+        scope, args = "", ()
+        if customer:
+            org = customer_organization(conn, user["id"])
+            if org and org["role"] != "owner":
+                return {"visible": False}
+            scope = "AND i.organization_id=?" if org else "AND i.organization_id IS NULL AND i.customer_id=?"
+            args = (org["id"] if org else user["id"],)
+        rows = conn.execute(f"""
+            SELECT i.id, i.number, i.doc_type, i.total_rub, i.created_at,
+                   COALESCE(o.name, u.name) AS client_name,
+                   COUNT(*) OVER (PARTITION BY i.doc_type) AS pending_count,
+                   SUM(i.total_rub) OVER (PARTITION BY i.doc_type) AS pending_total,
+                   ROW_NUMBER() OVER (PARTITION BY i.doc_type ORDER BY i.id) AS position
+            FROM invoices i LEFT JOIN organizations o ON o.id=i.organization_id
+            LEFT JOIN users u ON u.id=i.customer_id
+            WHERE i.status='issued' AND (i.doc_type='invoice' OR i.signed_at IS NULL) {scope}
+            ORDER BY i.id
+        """, args)
+        result = {"visible": True}
+        for row in rows:
+            group = result.setdefault(row["doc_type"], {
+                "count": row["pending_count"], "total": row["pending_total"], "documents": []
+            })
+            if row["position"] <= 3:
+                doc = {key: row[key] for key in ("id", "number", "total_rub", "created_at")}
+                if not customer:
+                    doc["client_name"] = row["client_name"]
+                group["documents"].append(doc)
+        return result
+
+
+def has_historical_work(conn, user):
+    return user["role"] == "admin" and billing_enabled()
+
+
+class SettlementLine(BaseModel):
+    model_config = {"extra": "forbid"}
+    key: str = Field(max_length=100)
+    minutes: int = Field(strict=True, ge=0, le=600000)
+    period: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    contractor: str = Field(min_length=1, max_length=180)
+    client_paid: Literal[0, 1] | None
+    contractor_paid: Literal[0, 1] | None
+    receipt_rub: int | None = Field(default=None, strict=True, ge=0, le=100000000)
+    payout_cents: int | None = Field(default=None, strict=True, ge=0, le=100000000)
+
+
+class SettlementEdit(BaseModel):
+    model_config = {"extra": "forbid"}
+    version: str
+    status: Literal["new", "working", "waiting", "done", "closed"]
+    reason: str = Field(default="", max_length=1000)
+    plan_minutes: int | None = Field(strict=True, ge=0, le=600000)
+    agreed_rub: int | None = Field(strict=True, ge=0, le=100000000)
+    work: list[SettlementLine] = Field(max_length=1000)
+
+
+def settlement_data(conn, ticket_id=None):
+    """Overlay admin corrections on immutable source rows, including later time entries."""
+    ids = {} if ticket_id is None else {"tid": ticket_id}
+    condition = "" if ticket_id is None else " WHERE ticket_id=:tid"
+    scope = {t["ticket_id"]: dict(t) for t in conn.execute("""
+        SELECT t.id AS ticket_id,t.customer_id,t.title,t.organization_id,t.status,t.updated_at,t.act_invoice_id,
+               COALESCE(o.name, u.name) AS client, a.name AS assignee
+        FROM tickets t JOIN users u ON u.id=t.customer_id
+        LEFT JOIN organizations o ON o.id=t.organization_id
+        LEFT JOIN users a ON a.id=t.assignee_id""" + (" WHERE t.id=:tid" if ids else ""), ids)}
+    work = []
+    for t in scope.values():
+        t.update(plan_minutes=None, agreed_rub=None, preliminary_rub=None, registry_minutes=None,
+                 source_status=None, note="", work=[])
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_scope'").fetchone():
+        for h in conn.execute("SELECT * FROM historical_scope" + condition, ids):
+            if h["ticket_id"] in scope:
+                scope[h["ticket_id"]].update(dict(h))
+        for w in conn.execute("""SELECT w.*,o.name AS client,a.id AS allocation_id,a.parts
+                FROM historical_work w JOIN organizations o ON o.id=w.organization_id
+                LEFT JOIN work_allocations a ON a.id=(SELECT MAX(id) FROM work_allocations
+                    WHERE source=w.source AND source_row=w.source_row)
+                WHERE w.ticket_id IS NULL OR :single IS NULL OR w.ticket_id=:single
+                ORDER BY w.source_row""", {"single": ticket_id}):
+            row = dict(w)
+            parts = json.loads(row.pop("parts") or "[]")
+            row["key"] = f"import-{w['source_row']}"
+            if row["ticket_id"] is None:
+                row["allocation"] = {"revision": w["allocation_id"] or 0, "parts": parts, "minutes": w["minutes"]}
+                if not parts and ticket_id is None:
+                    work.append(row)
+                for part in parts:
+                    tid = part["ticket_id"]
+                    if tid in scope:
+                        scope[tid]["work"].append(dict(row, **part, key=f"allocation-{w['allocation_id']}"))
+            elif row["ticket_id"] in scope:
+                scope[row["ticket_id"]]["work"].append(row)
+    for entry in conn.execute("""SELECT w.*,u.name FROM time_entries w JOIN users u ON u.id=w.author_id"""
+                              + condition + " ORDER BY w.id", ids):
+        scope[entry["ticket_id"]]["work"].append(dict(
+            key=f"time-{entry['id']}", period=(entry["work_date"] or entry["created_at"])[:7],
+            contractor=entry["name"], minutes=entry["minutes"], note=entry["note"], source_row="Журнал",
+            client_paid=None, contractor_paid=None, receipt_rub=None, payout_cents=None))
+    edits = {r["ticket_id"]: r for r in conn.execute("""
+        SELECT * FROM ticket_settlements WHERE id IN
+        (SELECT MAX(id) FROM ticket_settlements""" + condition + " GROUP BY ticket_id)", ids)}
+    for tid,t in scope.items():
+        approved = approved_minutes(conn, tid)
+        if approved:
+            t.update(plan_minutes=approved, agreed_rub=ticket_cost_rub(conn, tid, get_customer_rate(conn, t)))
+        edit = edits.get(tid)
+        lines = {w["key"]: w for w in t["work"]}
+        if edit:
+            saved = json.loads(edit["payload"])
+            t.update(saved["fields"])
+            for line in saved["work"]:
+                if line["key"].startswith("allocation-") and line["key"] not in lines:
+                    continue
+                lines.setdefault(line["key"], dict(note="", source_row="Вручную")).update(line)
+        if t["agreed_rub"] is not None:
+            t["preliminary_rub"] = None
+        t["work"] = list(lines.values())
+        for line in t["work"]:
+            line.update(ticket_id=tid, client=t["client"])
+        t["version"] = hashlib.sha256(json.dumps([t,edit["id"] if edit else None],sort_keys=True).encode()).hexdigest()
+        if ids:
+            return t
+        work.extend(t.pop("work"))
+    return {"scope": list(scope.values()), "work": sorted(work, key=lambda w: w["period"])}
+
+
+class WorkPart(BaseModel):
+    model_config = {"extra": "forbid"}
+    ticket_id: int = Field(strict=True, gt=0)
+    minutes: int = Field(strict=True, gt=0)
+
+
+class AllocationEdit(BaseModel):
+    model_config = {"extra": "forbid"}
+    source: str = Field(max_length=500)
+    source_row: int = Field(strict=True, gt=0)
+    revision: int = Field(strict=True, ge=0)
+    parts: list[WorkPart] = Field(max_length=100)
+
+
+@app.post("/api/billing/reconciliation/allocate")
+def allocate_work(data: AllocationEdit, desk_session: str | None = Cookie(default=None)):
+    admin = current_user(desk_session)
+    require_admin(admin)
+    with db(sync_billing=False) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        key = (data.source, data.source_row)
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_work'").fetchone():
+            raise HTTPException(404, "Реестр не загружен")
+        row = conn.execute("SELECT * FROM historical_work WHERE source=? AND source_row=? AND ticket_id IS NULL", key).fetchone()
+        if not row:
+            raise HTTPException(404, "Строка для распределения не найдена")
+        last = conn.execute("SELECT * FROM work_allocations WHERE source=? AND source_row=? ORDER BY id DESC LIMIT 1", key).fetchone()
+        if data.revision != (last["id"] if last else 0):
+            raise HTTPException(409, "Привязка изменилась. Обновите сверку.")
+        if data.parts and sum(p.minutes for p in data.parts) != row["minutes"]:
+            raise HTTPException(422, "Распределите все минуты исходной строки")
+        if len(data.parts) != len({p.ticket_id for p in data.parts}):
+            raise HTTPException(422, "Выберите разные заявки")
+        if len(data.parts)>1 and (row["receipt_rub"] is not None or row["payout_cents"] is not None):
+            raise HTTPException(422, "Строку с денежными суммами можно привязать только к одной заявке")
+        for part in data.parts:
+            if not conn.execute("SELECT 1 FROM tickets WHERE id=? AND organization_id=?",
+                                (part.ticket_id, row["organization_id"])).fetchone():
+                raise HTTPException(422, "Выберите заявку этого клиента")
+        # Never discard corrections saved after the allocation.
+        for part in json.loads(last["parts"]) if last else []:
+            saved = conn.execute("SELECT payload FROM ticket_settlements WHERE ticket_id=? ORDER BY id DESC LIMIT 1",
+                                 (part["ticket_id"],)).fetchone()
+            for line in json.loads(saved[0])["work"] if saved else []:
+                if line["key"] == f"allocation-{last['id']}" and any(
+                        line[k] != (part["minutes"] if k == "minutes" else row[k]) for k in line if k != "key"):
+                    raise HTTPException(409, f"В заявке №{part['ticket_id']} изменены расчёты. Сначала восстановите исходные значения строки.")
+        conn.execute("INSERT INTO work_allocations(source,source_row,parts,actor_id,created_at) VALUES(?,?,?,?,?)",
+                     (*key, json.dumps([p.model_dump() for p in data.parts]), admin["id"], now()))
+        return {"ok": True}
+
+
+@app.get("/api/billing/reconciliation")
+def historical_reconciliation(desk_session: str | None = Cookie(default=None)):
+    require_admin(current_user(desk_session))
+    with db() as conn:
+        return settlement_data(conn)
+
+
+@app.patch("/api/billing/reconciliation/{ticket_id}")
+def save_settlement(ticket_id: int, data: SettlementEdit, desk_session: str | None = Cookie(default=None)):
+    user = current_user(desk_session)
+    require_admin(user)
+    after_commit = []
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        ticket = ticket_for(conn, ticket_id, user)
+        current = settlement_data(conn, ticket_id)
+        if data.version != current["version"]:
+            raise HTTPException(409, "Данные изменились. Обновите заявку и повторите правки.")
+        status_changed = data.status != ticket["status"]
+        fields = {k: getattr(data, k) for k in ("plan_minutes", "agreed_rub") if getattr(data, k) != current[k]}
+        if ticket["act_invoice_id"] and (fields or status_changed):
+            raise HTTPException(409, "Стоимость, план и статус зафиксированы актом")
+        original = {w["key"]: w for w in current["work"]}
+        keys = {w.key for w in data.work}
+        if len(keys) != len(data.work) or any(not k.startswith("manual-") for k in original.keys() - keys):
+            raise HTTPException(422, "Проверьте состав строк")
+        for w in data.work:
+            if w.key not in original and not w.key.startswith("manual-"):
+                raise HTTPException(422, "Неизвестный источник")
+            if w.key.startswith("allocation-") and w.minutes != original[w.key]["minutes"]:
+                raise HTTPException(422, "Меняйте распределённые минуты через привязку в сверке")
+            if not w.contractor.strip():
+                raise HTTPException(422, "Укажите исполнителя")
+            if (w.receipt_rub and w.client_paid == 0) or (w.payout_cents and w.contractor_paid == 0):
+                raise HTTPException(422, "Проверьте суммы в строках без оплаты или выплаты")
+        last = conn.execute("SELECT payload FROM ticket_settlements WHERE ticket_id=? ORDER BY id DESC LIMIT 1",
+                            (ticket_id,)).fetchone()
+        overrides = json.loads(last[0])["fields"] if last else {}
+        overrides.update(fields)
+        stamp = now()
+        if status_changed:
+            if ticket["status"] == "closed":
+                _reopen_ticket(conn, ticket_id, user, data.reason, after_commit)
+            conn.execute("UPDATE tickets SET status=?,updated_at=? WHERE id=?", (data.status,stamp,ticket_id))
+            conn.execute("""INSERT INTO ticket_events(ticket_id,actor_id,kind,old_value,new_value,created_at)
+                VALUES(?,?,'admin_status_correction',?,?,?)""",(ticket_id,user["id"],ticket["status"],data.status,stamp))
+        payload = {"fields": overrides, "work": [w.model_dump() for w in data.work], "status": data.status}
+        conn.execute("INSERT INTO ticket_settlements(ticket_id,actor_id,created_at,payload) VALUES(?,?,?,?)",
+                     (ticket_id,user["id"],stamp,json.dumps(payload,ensure_ascii=False)))
+        result = settlement_data(conn,ticket_id)
+    for callback in after_commit:
+        callback()
+    return result
+
+
 @app.get("/api/billing/overview")
-def get_billing_overview(desk_session: str | None = Cookie(default=None)):
+def get_billing_overview(limit: int = 50, offset: int = 0, desk_session: str | None = Cookie(default=None)):
     user = current_user(desk_session)
     if user["role"] != "customer":
         require_finance(user)
+    safe_limit = max(1, min(limit, 500))
+    safe_offset = max(0, offset)
     with db() as conn:
         if user["role"] == "customer":
             org = customer_organization(conn, user["id"])
@@ -5920,8 +7023,10 @@ def get_billing_overview(desk_session: str | None = Cookie(default=None)):
             unbilled_service = unbilled_service_minutes(conn, client_type, client_id)
             unbilled_minutes = sum(approved_minutes(conn, t["id"]) for t in unbilled_tickets) + unbilled_service
 
-            invoices = conn.execute(f"SELECT * FROM invoices WHERE {cond} ORDER BY id DESC LIMIT 50", params).fetchall()
-            transactions = conn.execute(f"SELECT * FROM billing_transactions WHERE {cond} ORDER BY id DESC LIMIT 50", params).fetchall()
+            invoices_total = conn.execute(f"SELECT COUNT(*) FROM invoices WHERE {cond}", params).fetchone()[0]
+            transactions_total = conn.execute(f"SELECT COUNT(*) FROM billing_transactions WHERE {cond}", params).fetchone()[0]
+            invoices = conn.execute(f"SELECT * FROM invoices WHERE {cond} ORDER BY id DESC LIMIT ? OFFSET ?", (*params, safe_limit, safe_offset)).fetchall()
+            transactions = conn.execute(f"SELECT * FROM billing_transactions WHERE {cond} ORDER BY id DESC LIMIT ? OFFSET ?", (*params, safe_limit, safe_offset)).fetchall()
 
             return customer_finance_projection({
                 "role": "customer",
@@ -5937,6 +7042,8 @@ def get_billing_overview(desk_session: str | None = Cookie(default=None)):
                 "in_progress_rub": sum(billing_ledger.approved_amount(conn, t, hourly_rate_rub) for t in active_tickets),
                 "unbilled_minutes": unbilled_minutes,
                 "unbilled_rub": sum(billing_ledger.approved_amount(conn, t, hourly_rate_rub) for t in unbilled_tickets) + round(unbilled_service * hourly_rate_rub / 60),
+                "invoices_total": invoices_total,
+                "transactions_total": transactions_total,
                 "invoices": [dict(r) for r in invoices],
                 "transactions": [dict(r) for r in transactions]
             })
@@ -6003,14 +7110,16 @@ def get_billing_overview(desk_session: str | None = Cookie(default=None)):
 
             service_entries = conn.execute(f"{SERVICE_ENTRY_SELECT} WHERE s.is_billable=1 ORDER BY s.occurred_at DESC, s.id DESC LIMIT 100").fetchall()
 
+            invoices_total = conn.execute("SELECT COUNT(*) FROM invoices").fetchone()[0]
+            transactions_total = conn.execute("SELECT COUNT(*) FROM billing_transactions").fetchone()[0]
             invoices = conn.execute("""
                 SELECT i.*,
                        CASE WHEN i.organization_id IS NOT NULL THEN o.name ELSE u.name END AS client_name
                 FROM invoices i
                 LEFT JOIN organizations o ON o.id = i.organization_id
                 LEFT JOIN users u ON u.id = i.customer_id
-                ORDER BY i.id DESC LIMIT 50
-            """).fetchall()
+                ORDER BY i.id DESC LIMIT ? OFFSET ?
+            """, (safe_limit, safe_offset)).fetchall()
 
             transactions = conn.execute("""
                 SELECT t.*,
@@ -6018,15 +7127,18 @@ def get_billing_overview(desk_session: str | None = Cookie(default=None)):
                 FROM billing_transactions t
                 LEFT JOIN organizations o ON o.id = t.organization_id
                 LEFT JOIN users u ON u.id = t.customer_id
-                ORDER BY t.id DESC LIMIT 50
-            """).fetchall()
+                ORDER BY t.id DESC LIMIT ? OFFSET ?
+            """, (safe_limit, safe_offset)).fetchall()
 
             return {
                 "role": "staff",
+                "has_historical_work": has_historical_work(conn, user),
                 "total_paid_rub": paid_sum,
                 "total_active_minutes": total_active_mins,
                 "clients": clients,
                 "service_entries": [dict(r) for r in service_entries],
+                "invoices_total": invoices_total,
+                "transactions_total": transactions_total,
                 "invoices": [dict(r) for r in invoices],
                 "transactions": [dict(r) for r in transactions]
             }
@@ -6552,7 +7664,7 @@ def customer_pending_actions(conn, user):
             if estimate and estimate["state"] == "pending":
                 est_d = dict(estimate)
                 amt = est_d.get("amount_rub") or (est_d.get("amount_minor", 0) // 100)
-                items.append({**base, "kind": "estimate", "ref_id": estimate["id"], "since": estimate["created_at"],
+                items.append({**base, "kind": "estimate", "ref_id": estimate["id"], "since": estimate["pm_reviewed_at"] or estimate["created_at"],
                               "action": "Одобрите оценку",
                               "detail": f"Версия {estimate['version']} · {amt:,} ₽".replace(",", " "),
                               "amount_rub": amt})
@@ -6560,7 +7672,7 @@ def customer_pending_actions(conn, user):
                 req = dict(request)
                 amt = req.get("amount_rub", 0)
                 reason_txt = req.get("client_explanation") or ""
-                items.append({**base, "kind": "hours", "ref_id": req["id"], "since": req["created_at"],
+                items.append({**base, "kind": "hours", "ref_id": req["id"], "since": req["pm_decided_at"] or req["created_at"],
                               "action": "Согласуйте доплату",
                               "detail": f"+{amt:,} ₽: {snippet(reason_txt, 120)}".replace(",", " "),
                               "amount_rub": amt})
@@ -6574,7 +7686,8 @@ def customer_pending_actions(conn, user):
             since = event["created_at"] if event else t["updated_at"]
             answered = conn.execute("""SELECT 1 FROM messages m JOIN users u ON u.id=m.author_id
                 WHERE m.ticket_id=? AND u.role='customer' AND m.created_at>?""", (t["id"], since)).fetchone()
-            if not answered:
+            reply = communication_state(conn, "ticket", t, user, estimate=None).get("reply")
+            if not answered and reply and reply["owner"] == "customer":
                 question = conn.execute("""SELECT m.body FROM messages m JOIN users u ON u.id=m.author_id
                     WHERE m.ticket_id=? AND u.role!='customer' ORDER BY m.id DESC LIMIT 1""", (t["id"],)).fetchone()
                 items.append({**base, "kind": "answer", "ref_id": event["id"] if event else 0, "since": since,
@@ -6644,51 +7757,177 @@ REMINDER_TEXT = {"estimate": "ждёт вашего решения по оцен
                  "acceptance": "ждёт приёмки работы", "answer": "ждёт вашего ответа"}
 
 
-def run_reminders(at: datetime | None = None) -> int:
-    """Напоминает клиенту о его шагах: первый раз через REMINDER_FIRST_HOURS, затем не чаще REMINDER_REPEAT_HOURS.
+def reminder_window():
+    try:
+        start, end = map(int, os.getenv("REMINDER_HOURS", "9-20").split("-"))
+        if 0 <= start < end <= 24:
+            return start, end
+    except ValueError:
+        pass
+    return 9, 20
 
-    После последнего напоминания ответственный узнаёт, что клиент молчит, и может предложить закрыть заявку.
-    """
+
+def staff_reminder_settings():
+    return {"first_hours": env_int("STAFF_REMINDER_FIRST_HOURS", 4),
+            "repeat_hours": env_int("STAFF_REMINDER_REPEAT_HOURS", 24),
+            "max": env_int("STAFF_REMINDER_MAX", 3)}
+
+
+@app.get("/api/communication-reminders")
+def reminder_policy(desk_session: str | None = Cookie(default=None)):
+    require_staff(current_user(desk_session))
+    full = os.getenv("BACKGROUND_JOBS", "1").strip() != "0"
+    inbox = reminder_policy_mode()
+    return {"customer": reminder_settings(), "staff": staff_reminder_settings(),
+            "enabled": (full or inbox) and reminder_settings()["max"] > 0, "inbox_only": inbox,
+            "hours": reminder_window(), "utc": env_int("APP_UTC_OFFSET", 3)}
+
+
+def reminder_progress(conn, source, rid, kind, ref, uid=None):
+    table = "customer_reminders" if source == "ticket" else "chat_reminders"
+    return conn.execute(f"""SELECT count,last_sent_at FROM {table}
+        WHERE {source}_id=? AND kind=? AND ref_id=? AND (? IS NULL OR user_id=?)
+        ORDER BY count DESC,last_sent_at DESC LIMIT 1""", (rid, kind, ref, uid, uid)).fetchone()
+
+
+def reminder_targets(conn, source, record, action, estimate):
+    """Choose active recipients who can actually perform this step."""
+    def active(ids, customer=False):
+        result = set()
+        for uid in ids - {None}:
+            user = conn.execute("SELECT * FROM users WHERE id=? AND active=1", (uid,)).fetchone()
+            if user and (user["role"] == "customer") == customer:
+                result.add(uid)
+        return result
+
+    if action["owner"] != "customer":
+        if action["kind"] == "pm_hours":
+            return dispatcher_ids(conn)
+        if action["kind"] == "pm_estimate":
+            reviewers = conn.execute("""SELECT u.* FROM client_team c JOIN users u ON u.id=c.user_id
+                WHERE c.customer_id=? AND c.responsibility='project_manager' AND u.active=1""",
+                (record["customer_id"],))
+            return {u["id"] for u in reviewers if u["role"] != "customer"
+                    and can_review_estimate(conn, record["id"], u, estimate)} or dispatcher_ids(conn)
+        return active({record["assignee_id"]}) or dispatcher_ids(conn)
+
+    if action["kind"] != "answer":
+        return active(customer_decision_recipients(conn, record), True)
+
+    # In a shared space ask the last client author, not every participant.
+    table = "messages" if source == "ticket" else "chat_messages"
+    author = conn.execute(f"""SELECT m.author_id FROM {table} m JOIN users u ON u.id=m.author_id
+        WHERE m.{source}_id=? AND u.role='customer' AND u.active=1 ORDER BY m.id DESC LIMIT 1""",
+        (record["id"],)).fetchone()
+    org = record["organization_id"] if source == "chat" or record["visibility"] == "organization" else None
+    for uid in ([author["author_id"]] if author else []) + [record["customer_id"]]:
+        if not active({uid}, True):
+            continue
+        if not org and uid == record["customer_id"]:
+            return {uid}
+        if org and conn.execute("""SELECT 1 FROM organization_members WHERE organization_id=?
+                AND user_id=? AND role IN ('owner','member')""", (org, uid)).fetchone():
+            return {uid}
+    return {u["id"] for u in available_owners(conn, org)} if org else set()
+
+
+STAFF_REMINDER_TEXT = {"staff_reply": "Ответьте клиенту", "pm_estimate": "Проверьте оценку",
+                       "pm_hours": "Проверьте дополнительные часы", "revision": "Доработайте оценку"}
+
+
+def reminder_actions(conn, source, record):
+    estimate = latest_estimate(conn, record["id"]) if source == "ticket" else None
+    state = communication_state(conn, source, record, {"role": "admin"}, estimate, history=False)
+    for action in ([state["reply"]] if state.get("reply") else []) + state.get("approvals", []):
+        yield action, reminder_targets(conn, source, record, action, estimate)
+
+
+def run_reminders(at: datetime | None = None, *, inbox_only=False, personal_only=False) -> int:
     at = at or datetime.now(timezone.utc)
     cfg = reminder_settings()
+    staff_cfg = staff_reminder_settings()
     if cfg["max"] <= 0:
         return 0
     sent = 0
-    with db() as conn:
-        customers = conn.execute("SELECT * FROM users WHERE role='customer' AND active=1").fetchall()
-    for user in customers:
-        with db() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            for item in customer_pending_actions(conn, user):
-                age_hours = (at - datetime.fromisoformat(item["since"])).total_seconds() / 3600
-                key = (user["id"], item["ticket_id"], item["kind"], item["ref_id"])
-                row = conn.execute("""SELECT count,last_sent_at FROM customer_reminders
-                    WHERE user_id=? AND ticket_id=? AND kind=? AND ref_id=?""", key).fetchone()
-                if row:
-                    since_last = (at - datetime.fromisoformat(row["last_sent_at"])).total_seconds() / 3600
-                    if row["count"] >= cfg["max"] or since_last < cfg["repeat_hours"]:
+    publish = []
+    with db(sync_billing=False) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        personal = {r[0] for r in conn.execute(
+            "SELECT user_id FROM notice_schedules WHERE json_extract(settings,'$.enabled')=1")}
+        if personal_only and not personal:
+            return 0
+        dispatchers = dispatcher_ids(conn)
+        for source, sql in (("ticket", "SELECT * FROM tickets WHERE status!='closed'"),
+                            ("chat", "SELECT * FROM chats")):
+            table = "customer_reminders" if source == "ticket" else "chat_reminders"
+            for record in conn.execute(sql):
+                rid = record["id"]
+                title = f"Заявка №{rid}" if source == "ticket" else "Общий чат"
+                for action, targets in reminder_actions(conn, source, record):
+                    kind, ref = action["kind"], action["ref_id"]
+                    customer = action["owner"] == "customer"
+                    policy = cfg if customer else staff_cfg
+                    first, repeat, limit = policy["first_hours"], policy["repeat_hours"], policy["max"]
+                    since = datetime.fromisoformat(action["since"])
+                    age = (at - since).total_seconds() / 3600
+                    if first < 0 or age < first or limit <= 0:
                         continue
-                elif age_hours < cfg["first_hours"]:
-                    continue
-                count = (row["count"] if row else 0) + 1
-                days = max(1, int(age_hours // 24))
-                waited = f"{days} {ru_plural(days, 'день', 'дня', 'дней')}"
-                final = count >= cfg["max"]
-                text = f"Напоминание: заявка №{item['ticket_id']} {REMINDER_TEXT[item['kind']]} уже {waited}"
-                if final and item["kind"] == "answer":
-                    text += ". Если задача уже неактуальна, напишите — закроем заявку"
-                notify(conn, user["id"], item["ticket_id"], "reminder", text)
-                conn.execute("""INSERT INTO customer_reminders(user_id,ticket_id,kind,ref_id,count,last_sent_at) VALUES(?,?,?,?,?,?)
-                    ON CONFLICT(user_id,ticket_id,kind,ref_id) DO UPDATE SET count=excluded.count,last_sent_at=excluded.last_sent_at""",
-                             (*key, count, at.isoformat()))
-                if final and item["kind"] in ("answer", "acceptance"):
-                    ticket = conn.execute("SELECT assignee_id FROM tickets WHERE id=?", (item["ticket_id"],)).fetchone()
-                    silent = (f"Заказчик не принимает работу по заявке №{item['ticket_id']} уже {waited} — уточните или закройте заявку"
-                              if item["kind"] == "acceptance" else
-                              f"Заказчик не отвечает по заявке №{item['ticket_id']} уже {waited} — можно предложить закрыть заявку")
-                    for recipient in ({ticket["assignee_id"]} - {None}) or dispatcher_ids(conn):
-                        notify(conn, recipient, item["ticket_id"], "customer_silent", silent)
-                sent += 1
+                    days = int(age // 24)
+                    waited = (f"{days} {ru_plural(days, 'день', 'дня', 'дней')}" if days else
+                              f"{int(age)} {ru_plural(int(age), 'час', 'часа', 'часов')}")
+                    message = (f"{title} {REMINDER_TEXT[kind]} уже {waited}" if customer else
+                               f"{title} · {STAFF_REMINDER_TEXT[kind]}. Ожидание {waited}")
+                    guard = [kind, ref, action["since"]]
+
+                    def send(uid, event, text):
+                        if inbox_only:
+                            notifications = "notifications" if source == "ticket" else "chat_notifications"
+                            cursor = conn.execute(f"""INSERT INTO {notifications}(user_id,{source}_id,kind,text,created_at)
+                                VALUES(?,?,?,?,?)""", (uid, rid, event, text, now()))
+                            if notice_schedule.defer(conn, sys.modules[__name__], uid, source, cursor.lastrowid,
+                                                     event, guard, local=True, at=at):
+                                return
+                            banner = "banner" in notice_routes(conn, uid, event, guard)
+                            data = {"type": "notification", "target": source, "record_id": rid,
+                                    "kind": event, "text": text, "banner": banner, "push": False}
+                            publish.append(lambda u=uid, payload=data: realtime_bus.publish(u, payload))
+                        else:
+                            emit = notify if source == "ticket" else notify_chat
+                            emit(conn, uid, rid, event, text, after_commit=publish, reminder=guard, at=at)
+
+                    previous = reminder_progress(conn, source, rid, kind, ref)
+                    for uid in sorted(targets):
+                        if personal_only and uid not in personal:
+                            continue
+                        if conn.execute("""SELECT 1 FROM held_notices WHERE user_id=?
+                                AND json_extract(item,'$.reminder')=json(?) AND json_extract(item,'$.target')=?
+                                AND json_extract(item,'$.record')=? LIMIT 1""",
+                                (uid, json.dumps(guard), source, rid)).fetchone():
+                            continue
+                        row = reminder_progress(conn, source, rid, kind, ref, uid)
+                        if row and (row["count"] >= limit or
+                                    at < datetime.fromisoformat(row["last_sent_at"]) + timedelta(hours=max(1, repeat))):
+                            continue
+                        count = (row["count"] if row else 0) + 1
+                        send(uid, "reminder", message)
+                        conn.execute(f"""INSERT INTO {table}(user_id,{source}_id,kind,ref_id,count,last_sent_at)
+                            VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,{source}_id,kind,ref_id)
+                            DO UPDATE SET count=excluded.count,last_sent_at=excluded.last_sent_at""",
+                            (uid, rid, kind, ref, count, at.isoformat()))
+                        sent += 1
+                        threshold = limit if customer else min(2, limit)
+                        if count != threshold or (previous and previous["count"] >= threshold):
+                            continue
+                        if customer:
+                            staff = reminder_targets(conn, source, record, {"kind": "staff_reply", "owner": "team"}, None)
+                            for recipient in staff:
+                                send(recipient, "customer_silent", f"{title} · Клиент не ответил за {waited}. Свяжитесь с ним.")
+                        else:
+                            for recipient in dispatchers - targets:
+                                send(recipient, "staff_silent", f"{title} · Нет реакции команды за {waited}. Проверьте ответственного.")
+                        previous = {"count": count}
+    for callback in publish:
+        callback()
     return sent
 
 
@@ -6752,17 +7991,19 @@ def queue_email(conn, user_id, to_addr, kind, subject, text_body, html_body, del
         VALUES(?,?,?,?,?,?,?,?)""", (user_id, to_addr, kind, subject, text_body, html_body, time.time() + delay, now()))
 
 
-def queue_notification_email(conn, user_id, target, record_id, kind, text, notification_id):
+def queue_notification_email(conn, user_id, target, record_id, kind, text, notification_id, reminder=None):
     """Письмо о событии уходит с задержкой и только если человек не увидел событие в кабинете.
 
     События одной переписки, пришедшие за время задержки, собираются в одно письмо.
     """
-    if not mailer.enabled():
+    if not mailer.enabled() or "email" not in notice_routes(conn, user_id, kind, reminder):
         return
     user = conn.execute("SELECT * FROM users WHERE id=? AND active=1", (user_id,)).fetchone()
     if not user or not email_preferences(conn, user)["notify"]:
         return
     event = {"kind": kind, "text": text, "notification_id": notification_id}
+    if reminder:
+        event["reminder"] = reminder
     pending = conn.execute("""SELECT id,payload FROM email_outbox WHERE user_id=? AND kind='notification' AND state='pending'
         AND json_extract(payload,'$.target')=? AND json_extract(payload,'$.record_id')=? ORDER BY id DESC LIMIT 1""",
                            (user_id, target, record_id)).fetchone()
@@ -6785,6 +8026,9 @@ def claim_email():
         row = conn.execute("SELECT * FROM email_outbox WHERE state='pending' AND available_at<=? ORDER BY id LIMIT 1",
                            (stamp,)).fetchone()
         if not row:
+            return None
+        if row["kind"] in ("digest", "balance_low") and row["user_id"] and notice_schedule.quiet(conn, row["user_id"]):
+            conn.execute("UPDATE email_outbox SET available_at=? WHERE id=?", (stamp + 60, row["id"]))
             return None
         lease = secrets.token_hex(12)
         conn.execute("UPDATE email_outbox SET state='sending',lease_until=?,lease_token=?,attempts=attempts+1 WHERE id=?",
@@ -6833,7 +8077,7 @@ def email_layout(title, body_html, buttons=(), footer=""):
 <meta name="color-scheme" content="light"><title>{html.escape(title)}</title></head>
 <body style="margin:0;background:#f3f6f5;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;color:#17302c">
 <div style="max-width:600px;margin:0 auto;padding:24px 16px">
-<div style="font-weight:800;font-size:18px;margin-bottom:16px;color:#122527">Линия<span style="color:#137b69">.</span></div>
+<div style="font-weight:800;font-size:18px;margin-bottom:16px;color:#081e57">EdVion <span style="color:#007d78">Desk</span></div>
 <div style="background:#ffffff;border:1px solid #dbe5e2;border-radius:14px;padding:24px">
 <h1 style="font-size:20px;line-height:1.3;margin:0 0 14px">{html.escape(title)}</h1>
 <div style="font-size:15px;line-height:1.55">{body_html}</div>
@@ -6862,6 +8106,34 @@ def action_url(conn, user_id, action, **target):
 
 
 def render_outbox_email(conn, job):
+    if job["kind"] in ("notification", "notice_summary"):
+        uid = job["user_id"]
+        if not uid:
+            return None
+        payload = json.loads(job["payload"])
+        if notice_schedule.quiet(conn, uid):
+            if job["kind"] == "notice_summary":
+                notice_schedule.store(conn, uid, "email", payload["items"])
+                return None
+            # A single queued email can contain events from both sides of the shift boundary.
+            rules = notice_schedule.schedule(conn, uid).immediate
+            immediate, held = [], []
+            for event in payload["events"]:
+                if notice_schedule.bypass(conn, sys.modules[__name__], uid, payload["target"],
+                                          payload["record_id"], event["kind"], event.get("reminder"), rules):
+                    immediate.append(event)
+                else:
+                    held.append({"target": payload["target"], "record": payload["record_id"],
+                                 "id": event["notification_id"], "reminder": event.get("reminder")})
+            notice_schedule.store(conn, uid, "email", held)
+            if not immediate:
+                return None
+            payload["events"] = immediate
+        if job["kind"] == "notice_summary":
+            user = conn.execute("SELECT * FROM users WHERE id=? AND active=1", (uid,)).fetchone()
+            if not user or not email_preferences(conn, user)["notify"]:
+                return None
+            return notice_schedule.email(conn, sys.modules[__name__], user, payload["items"])
     if job["kind"] != "notification":
         unsubscribe = None
         if job["kind"] == "digest" and job["user_id"]:
@@ -6871,7 +8143,6 @@ def render_outbox_email(conn, job):
     user = conn.execute("SELECT * FROM users WHERE id=? AND active=1", (job["user_id"],)).fetchone()
     if not user or not email_preferences(conn, user)["notify"]:
         return None
-    payload = json.loads(job["payload"])
     target, record_id = payload["target"], payload["record_id"]
     table = "notifications" if target == "ticket" else "chat_notifications"
     events = [e for e in payload["events"] if conn.execute(f"SELECT 1 FROM {table} WHERE id=? AND read_at IS NULL",
@@ -6879,14 +8150,22 @@ def render_outbox_email(conn, job):
     if not events:
         return None
     try:
-        record = ticket_for(conn, record_id, user) if target == "ticket" else chat_for(conn, record_id, user)
+        record = ticket_for(conn, record_id, user, write=False) if target == "ticket" else chat_for(conn, record_id, user)
     except HTTPException:
+        return None
+    events = [e for e in events if valid_notice(conn, user, target, record, e, "email")]
+    if not events:
         return None
     record_id = record["id"]
     customer = user["role"] == "customer"
     if target == "ticket":
         heading = f"Заявка №{record_id}: {record['title']}"
         can_write = record["status"] != "closed" and customer_can_write_ticket(conn, record, user)
+        if not customer and can_write:
+            try:
+                ticket_for(conn, record_id, user, write=True)
+            except HTTPException:
+                can_write = False
         open_url = f"{public_base()}/#ticket/{record_id}"
         messages_sql = f"{TICKET_MESSAGE_SELECT} WHERE m.ticket_id=? AND m.author_id!=? AND m.id>? ORDER BY m.id DESC LIMIT 5"
     else:
@@ -6909,7 +8188,9 @@ def render_outbox_email(conn, job):
     buttons = []
     if customer and target == "ticket" and customer_can_decide(conn, record, user):
         estimate = latest_estimate(conn, record_id)
-        if estimate and estimate["state"] == "pending" and record["status"] != "closed":
+        financial = "email" in notice_routes(conn, user["id"], "estimate")
+        approval_steps = {e["reminder"][0] for e in events if e.get("reminder")}
+        if (financial or "estimate" in approval_steps) and estimate and estimate["state"] == "pending" and record["status"] != "closed":
             est = dict(estimate)
             note_display = est.get("client_note") or ""
             amt_str = f"{est['amount_rub']:,} ₽".replace(",", " ") if est.get("amount_rub") else (f"{est.get('amount_minor', 0)//100} ₽" if est.get("amount_minor") else "")
@@ -6919,14 +8200,14 @@ def render_outbox_email(conn, job):
             buttons.append(("Одобрить оценку", action_url(conn, user["id"], "approve_estimate", ticket_id=record_id, ref_id=est["id"])))
         hours_request = conn.execute("SELECT * FROM hour_requests WHERE ticket_id=? AND state='pending' AND bill_customer=1 ORDER BY id DESC LIMIT 1",
                                      (record_id,)).fetchone()
-        if hours_request and record["status"] in ("working", "waiting"):
+        if (financial or "hours" in approval_steps) and hours_request and record["status"] in ("working", "waiting"):
             hr = dict(hours_request)
             hr_amount = f"{hr['amount_rub']:,} ₽".replace(",", " ") if hr.get("amount_rub") else ""
             hr_val = hr_amount
             hr_reason = hr.get("client_explanation") or ""
             body += f"<p>Дополнительная стоимость: <strong>{hr_val}</strong>: {html.escape(snippet(hr_reason, 400))}</p>"
             buttons.append(("Согласовать доплату", action_url(conn, user["id"], "approve_hours", ticket_id=record_id, ref_id=hr["id"])))
-        if record["status"] == "done":
+        if record["status"] == "done" and ("email" in notice_routes(conn, user["id"], "review") or "acceptance" in approval_steps):
             buttons.append(("Принять работу", action_url(conn, user["id"], "accept_work", ticket_id=record_id)))
         if customer_can_decline(conn, record, user):
             buttons.append(("Заявка не нужна", action_url(conn, user["id"], "decline_ticket", ticket_id=record_id)))
@@ -7244,15 +8525,21 @@ def digest_preview(period: str | None = None, desk_session: str | None = Cookie(
 
 # ---------- Фоновые задачи ----------
 
+def reminder_tick(last, stamp, *, inbox_only=False):
+    if stamp - last.get("reminders", 0) < 600:
+        return
+    last["reminders"] = stamp
+    start, end = reminder_window()
+    personal_only = not start <= datetime.now(local_tz()).hour < end
+    run_reminders(inbox_only=inbox_only, personal_only=personal_only)
+
+
 def run_background_tick(last: dict):
     stamp = time.time()
+    notice_schedule.flush(sys.modules[__name__])
     if mailer.enabled():
         deliver_emails()
-    if stamp - last.get("reminders", 0) >= 600:
-        last["reminders"] = stamp
-        start, _, end = os.getenv("REMINDER_HOURS", "9-20").partition("-")
-        if env_int("REMINDER_FIRST_HOURS", 48) >= 0 and int(start or 9) <= datetime.now(local_tz()).hour < int(end or 20):
-            run_reminders()
+    reminder_tick(last, stamp)
     if stamp - last.get("digest", 0) >= 1800:
         last["digest"] = stamp
         run_digests()
@@ -7262,16 +8549,31 @@ def run_background_tick(last: dict):
         run_batch(lambda: db(sync_billing=False))
     except Exception as exc:
         print(f"webhook delivery worker failed: {type(exc).__name__}", file=sys.stderr, flush=True)
+    try:
+        bitrix_sync_service.process_outbox_batch()
+    except Exception as exc:
+        print(f"bitrix sync worker failed: {type(exc).__name__}", file=sys.stderr, flush=True)
+    if stamp - last.get("low_deposit", 0) >= 3600:
+        last["low_deposit"] = stamp
+        try:
+            with db(sync_billing=False) as conn:
+                product_upgrades.check_low_deposits(conn, sys.modules[__name__])
+        except Exception as exc:
+            print(f"low deposit check failed: {type(exc).__name__}", file=sys.stderr, flush=True)
     if mailer.imap_configured() and stamp - last.get("imap", 0) >= env_int("IMAP_POLL_SECONDS", 60):
         last["imap"] = stamp
         mailer.fetch_unseen(process_inbound_email)
 
 
-async def background_jobs():
+async def background_jobs(*, inbox_only=False):
     last = {}
     while True:
         try:
-            await asyncio.to_thread(run_background_tick, last)
+            if inbox_only:
+                await asyncio.to_thread(notice_schedule.flush, sys.modules[__name__])
+                await asyncio.to_thread(reminder_tick, last, time.time(), inbox_only=True)
+            else:
+                await asyncio.to_thread(run_background_tick, last)
         except Exception as exc:
             print(f"background job failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         await asyncio.sleep(20)
@@ -7282,6 +8584,8 @@ async def start_background_jobs():
     # Отключается BACKGROUND_JOBS=0, например если задачи запускаются отдельным процессом.
     if os.getenv("BACKGROUND_JOBS", "1").strip() != "0":
         app.state.background_jobs = asyncio.create_task(background_jobs())
+    elif os.getenv("INBOX_REMINDERS_ONLY") == "1":
+        app.state.background_jobs = asyncio.create_task(background_jobs(inbox_only=True))
 
 
 def bootstrap_admin():
@@ -7301,6 +8605,8 @@ team_management.install_routes(app, sys.modules[__name__])
 payroll.install_routes(app, sys.modules[__name__])
 productivity.install_routes(app, sys.modules[__name__])
 admin.install_routes(app, sys.modules[__name__])
+bitrix_sync_service = bitrix_sync.install_routes(app, sys.modules[__name__])
+product_upgrades.install_routes(app, sys.modules[__name__])
 
 @app.get('/admin-ui.js')
 def admin_script():
