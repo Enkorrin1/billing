@@ -90,6 +90,8 @@ def ticket_deadlines(row):
     items = []
     if row["first_staff_response_at"] is None and row["response_due_at"]:
         items.append(("response", row["response_due_at"], "ответ заказчику"))
+    if row["start_due_at"] and not row["work_started_at"] and row["status"] != "done":
+        items.append(("start", row["start_due_at"], "начало работ"))
     if row["effort_minutes"] is None and row["estimate_due_at"]:
         items.append(("estimate", row["estimate_due_at"], "оценка"))
     if row["delivery_due_at"] and row["status"] not in ("done", "closed"):
@@ -98,7 +100,7 @@ def ticket_deadlines(row):
 
 
 DEADLINE_SQL = """SELECT t.id,t.title,t.status,t.assignee_id,t.response_due_at,t.estimate_due_at,t.delivery_due_at,
-    t.first_staff_response_at,
+    t.first_staff_response_at,t.start_due_at,t.work_started_at,
     (SELECT effort_minutes FROM estimates WHERE ticket_id=t.id ORDER BY version DESC LIMIT 1) AS effort_minutes
     FROM tickets t WHERE t.status!='closed'"""
 

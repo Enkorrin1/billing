@@ -159,10 +159,14 @@ class BotEngine:
             buttons.append([self.button(conn, link, f"Ответить по заявке №{ticket_id}", "reply", kind="ticket", record=ticket_id)])
         if e and e.get("state") not in ("pending_pm", "pm_revision_requested"):
             names = {"pending": "ожидает решения", "approved": "одобрена", "rejected": "отклонена", "revision_requested": "на корректировке"}
-            amount_str = f"{e['amount_rub']:,} ₽".replace(",", " ") if e.get("amount_rub") else f"{e.get('amount_minor', 0)//100} ₽"
             note_str = e.get("client_note") or ""
-            text += f"\n\nСтоимость работ, версия {e['version']}: {amount_str}. {names.get(e['state'], e['state'])}\n{note_str}"
-            if e["state"] == "pending" and t["status"] != "closed":
+            state = names.get(e["state"], e["state"])
+            if t["support_kind"]:
+                text += f"\n\nОценка по пакету, версия {e['version']} · {state}\n{note_str}"
+            else:
+                amount_str = f"{e['amount_rub']:,} ₽".replace(",", " ") if e.get("amount_rub") else f"{(e.get('amount_minor') or 0)//100} ₽"
+                text += f"\n\nСтоимость работ, версия {e['version']}: {amount_str}. {state}\n{note_str}"
+            if e["state"] == "pending" and t["status"] != "closed" and self.desk.customer_can_decide(conn, t, user):
                 buttons += [[self.button(conn, link, label, "decision", ticket=ticket_id, estimate=e["id"], decision=decision)]
                             for label, decision in [("Одобрить", "approve"), ("Запросить корректировку", "request_revision"), ("Отклонить", "reject")]]
         if t["status"] == "done" and self.desk.customer_can_decide(conn, t, user):
@@ -293,7 +297,7 @@ class BotEngine:
             self.set_state(conn, link, {})
             return self.ticket(conn, link, user, ticket["id"])
         if action in ("decision", "confirm_decision"):
-            self.desk.ticket_for(conn, data["ticket"], user)
+            ticket = self.desk.ticket_for(conn, data["ticket"], user)
             est_row = self.desk.latest_estimate(conn, data["ticket"])
             estimate = dict(est_row) if est_row else None
             if not estimate or estimate["id"] != data["estimate"] or estimate["state"] != "pending":
@@ -306,9 +310,11 @@ class BotEngine:
                 return self.ticket(conn, link, user, data["ticket"])
             if data["decision"] == "request_revision":
                 self.set_state(conn, link, {"mode": "revision_comment", "ticket": data["ticket"], "estimate": data["estimate"]})
-                return self.queue(conn, link, "Напишите пожелания к оценке (до 3000 символов). На следующем шаге можно предложить число часов.")
+                return self.queue(conn, link, "Напишите пожелания к оценке (до 3000 символов). Укажите, что нужно изменить.")
             amount_str = f"{estimate['amount_rub']:,} ₽".replace(",", " ") if estimate.get("amount_rub") else f"{(estimate.get('amount_minor') or 0)//100} ₽"
-            return self.queue(conn, link, f"{'Одобрить' if data['decision'] == 'approve' else 'Отклонить'} стоимость по заявке №{data['ticket']}?\nВерсия {estimate['version']} · {amount_str}.",
+            if ticket["support_kind"]:
+                amount_str = f"до {self.desk.support_sla.units(estimate['effort_minutes'])} мин из пакета без доплаты"
+            return self.queue(conn, link, f"{'Одобрить' if data['decision'] == 'approve' else 'Отклонить'} {'часы из пакета' if ticket['support_kind'] else 'стоимость'} по заявке №{data['ticket']}?\nВерсия {estimate['version']} · {amount_str}.",
                               [[self.button(conn, link, "Подтвердить", "confirm_decision", ticket=data["ticket"], estimate=data["estimate"], decision=data["decision"])],
                                [self.button(conn, link, "Вернуться к заявке", "ticket", record=data["ticket"])]], ("ticket", data["ticket"]))
         if action in ("acceptance", "confirm_acceptance"):
@@ -379,6 +385,11 @@ class BotEngine:
             if mode == "revision_comment":
                 if len(text) > 3000:
                     raise HTTPException(422, "Комментарий должен быть не длиннее 3000 символов")
+                if self.desk.ticket_for(conn, state["ticket"], user)["support_kind"]:
+                    decision = self.desk.EstimateDecision(estimate_id=state["estimate"], action="request_revision", comment=text)
+                    self.desk.decide_estimate_service(conn, user, state["ticket"], decision)
+                    self.set_state(conn, link, {})
+                    return self.ticket(conn, link, user, state["ticket"])
                 state.update(mode="revision_amount", comment=text)
                 self.set_state(conn, link, state)
                 return self.queue(conn, link, "Предложите стоимость в рублях, например 7500. Напишите «пропустить», чтобы оставить только комментарий.")
@@ -485,9 +496,14 @@ class BotEngine:
             if e:
                 est = dict(e)
                 if user["role"] == "customer":
-                    amt = est.get("amount_rub") or (est.get("amount_minor", 0) // 100)
                     note = est.get("client_note") or ""
-                    text += f"\nСтоимость: {amt:,} ₽ (версия {est['version']})\n{note}".replace(",", " ")
+                    if conn.execute("SELECT support_kind FROM tickets WHERE id=?", (record,)).fetchone()[0]:
+                        text += f"\nВерсия {est['version']}"
+                        if note and note not in text:
+                            text += f"\n{note}"
+                    else:
+                        amt = est.get("amount_rub") or ((est.get("amount_minor") or 0) // 100)
+                        text += f"\nСтоимость: {amt:,} ₽ (версия {est['version']})\n{note}".replace(",", " ")
                 elif est.get("effort_minutes") is not None:
                     text += f"\nВерсия {est['version']} · {hours(est['effort_minutes'])}\n{est.get('note') or ''}"
         routes = self.desk.notice_routes(conn, user_id, event_kind, reminder)

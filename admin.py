@@ -914,6 +914,7 @@ def install_routes(app, domain):
                 data.delivery_due_at, stamp, stamp
             ))
             tid = cur.lastrowid
+            domain.support_sla.register(conn, tid)
             domain.notify(conn, data.customer_id, tid, "new_ticket", f"Для вас создана заявка №{tid}: {data.title.strip()}")
 
             # Participants
@@ -985,6 +986,11 @@ def install_routes(app, domain):
             status_changed = data.status is not None and data.status != ticket['status']
             customer_changed = data.customer_id is not None and data.customer_id != ticket['customer_id']
             organization_changed = data.organization_id is not None and organization_id != ticket['organization_id']
+            if ticket["support_kind"] and (data.estimate is not None or status_changed or
+                    (data.priority and data.priority != ticket["priority"]) or
+                    (data.service_type and data.service_type != ticket["service_type"]) or
+                    (data.assignee_id is not None and not domain.support_sla.integrator(conn, data.assignee_id))):
+                raise HTTPException(409, "Изменяйте условия пакетной заявки в карточке Service Desk")
             if ticket['act_invoice_id'] and (data.estimate is not None or status_changed or customer_changed or organization_changed):
                 raise HTTPException(409, "Сначала аннулируйте акт по заявке")
             if data.customer_id is not None and data.customer_id != ticket['customer_id']:
@@ -1099,6 +1105,10 @@ def install_routes(app, domain):
                 sql = f"UPDATE tickets SET {', '.join(updates)} WHERE id = ?"
                 params.append(ticket_id)
                 conn.execute(sql, params)
+                if ticket["support_plan_id"]:
+                    if status_changed:
+                        domain.support_sla.waiting(conn, ticket, stamp, data.status == "waiting")
+                    domain.support_sla.refresh(conn, ticket_id)
 
             # ==========================
             # Participants editing (executor, reviewer, observers)

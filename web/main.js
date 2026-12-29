@@ -712,6 +712,7 @@ function ticketSla(t) {
     items.push({ label, due, diff, tone: diff < 0 ? 'late' : diff < warnMs ? 'soon' : 'ok', text: diff < 0 ? `${label} −${formatDuration(-diff)}` : `${label} ${formatDuration(diff)}` });
   };
   if (!t.first_staff_response_at && t.response_due_at) add('Ответ', t.response_due_at, 2 * 3600 * 1000);
+  if (t.start_due_at && !t.work_started_at && !['done','closed'].includes(t.status)) add('Начало', t.start_due_at, 2 * 3600 * 1000);
   if (!t.effort_minutes && t.estimate_due_at) add('Оценка', t.estimate_due_at, 4 * 3600 * 1000);
   if (t.delivery_due_at && t.status !== 'done' && t.status !== 'closed') add('Сдача', t.delivery_due_at, 24 * 3600 * 1000);
   return items;
@@ -724,8 +725,8 @@ function clientEta(t) {
   const next = nearestSla(t);
   if (!next) return '';
   const when = new Date(next.due).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
-  const labels = { 'Ответ': 'Ответим до', 'Оценка': 'Оценку стоимости подготовим до', 'Сдача': 'Плановый срок сдачи —' };
-  const text = next.tone === 'late' ? `${next.label === 'Ответ' ? 'Срок ответа' : next.label === 'Оценка' ? 'Срок оценки' : 'Срок сдачи'} истёк ${when}. Уточнить новый срок можно в переписке.` : `${labels[next.label] || 'Срок —'} ${when}`;
+  const labels = { 'Начало': 'Приступим до', 'Ответ': 'Ответим до', 'Оценка': 'Оценку стоимости подготовим до', 'Сдача': 'Плановый срок сдачи —' };
+  const text = next.tone === 'late' ? `${next.label === 'Ответ' ? 'Срок ответа' : next.label === 'Оценка' ? 'Срок оценки' : next.label === 'Начало' ? 'Срок начала работ' : 'Срок сдачи'} истёк ${when}. Уточнить новый срок можно в переписке.` : `${labels[next.label] || 'Срок —'} ${when}`;
   return `<div class="next-step client-eta ${next.tone === 'late' ? 'late' : ''}"><span>${icon('clock', 14)} Срок</span><strong>${esc(text)}</strong></div>`;
 }
 function slaCard(t) {
@@ -740,6 +741,7 @@ function slaCard(t) {
   };
   const rows = [
     ['Первый ответ', t.first_staff_response_at ? { text: '✓ ответили', tone: 'met', pct: 100, hint: date(t.first_staff_response_at) } : t.response_due_at ? track(t.response_due_at) : null],
+    t.support_plan_id ? ['Начало работ', t.work_started_at ? {text:'✓ начали',tone:'met',pct:100,hint:date(t.work_started_at)} : t.start_due_at ? track(t.start_due_at) : null] :
     ['Оценка', t.effort_minutes ? { text: '✓ подготовлена', tone: 'met', pct: 100 } : t.estimate_due_at ? track(t.estimate_due_at) : null],
     ['Сдача', ['done', 'closed'].includes(t.status) ? { text: '✓ выполнена', tone: 'met', pct: 100 } : t.delivery_due_at ? track(t.delivery_due_at) : null],
   ];
@@ -893,7 +895,7 @@ function showError(error) {
 }
 function syncRoute(){
   if(!state.user||state.user.must_change_credentials||state.restoringRoute)return;
-  const route=state.view==='guide'?`guide/${state.guideTopic||'start'}`:state.view==='task-chat'?`task-chat/${state.inboxTask?.id}`:state.view==='ticket-chat'?`ticket-chat/${state.current?.ticket.id}`:state.view==='detail'?`ticket/${state.current?.ticket.id}`:state.view==='chat'?`chat/${state.currentChat?.chat.id}`:state.view==='task'?`task/${state.currentTaskId}`:state.view;
+  const route=state.view==='billing' && state.billingTab==='support'?'billing/support':state.view==='guide'?`guide/${state.guideTopic||'start'}`:state.view==='task-chat'?`task-chat/${state.inboxTask?.id}`:state.view==='ticket-chat'?`ticket-chat/${state.current?.ticket.id}`:state.view==='detail'?`ticket/${state.current?.ticket.id}`:state.view==='chat'?`chat/${state.currentChat?.chat.id}`:state.view==='task'?`task/${state.currentTaskId}`:state.view;
   if(route&&!route.includes('undefined')&&location.hash!==`#${route}`)history.pushState(null,'',`#${route}`);
 }
 document.addEventListener('submit', event => {
@@ -940,7 +942,7 @@ function resetAccountState() {
     owner: 'all', filter: 'all', priorityFilter: 'all', search: '', selectedTickets: new Set(),
     queueScope: 'all', queueSource: 'all', queueGroup: null, detailTab: 'messages',
     ticketTrail: null, dashboardFinance: null, billingClients: [], billingTab: 'docs', billingFilter: 'all', billingSearch: '',
-    billingClientFilter: '', billingClientSubfilter: 'all', billingTxType: 'all'
+    billingClientFilter: '', billingClientSubfilter: 'all', billingTxType: 'all', supportKey: '', supportMonth: ''
   });
   TasksUI.reset();state.currentTaskId=null;TeamUI.reset();state.teamWorkspace=null;
   for (const key of ['tickets','chats','queue','staff','customers','organizations','notifications','internalNotes','cannedResponses','kbCategories','kbArticles','gitLinks','webhooks','waiting','decisions','savedViews']) state[key]=[];
@@ -2394,6 +2396,8 @@ function intakeNext(t){
   const i=t.intake, pm=i.managers.join(', ')||'Руководитель проекта', worker=t.assignee_name||'Исполнитель';
   if(t.declined)return ['Отказ от заявки','Работа отменена'];
   if(t.status==='closed')return ['Заявка закрыта','Работа завершена'];
+  if(t.support?.hold && t.status!=='done')return ['Согласовать перенос или доплату',pm];
+  if(t.support?.emergency && t.status==='new')return ['Начать диагностику по пакету',worker];
   if(t.status==='done')return ['Приёмка','Ожидаем решение клиента','acceptance'];
   if(t.estimate_state==='pending_pm')return ['Проверить оценку и подготовить предложение',pm,'pm_estimate'];
   if(t.estimate_state==='pending')return ['Предложение на согласовании','Ожидаем решение клиента','estimate'];
@@ -2719,7 +2723,7 @@ function renderDetail() {
   const canReply = !viewer && t.status !== 'closed';
   const chatEntries = timeline(messages, state.current.meeting_summaries, m => messageHtml(m, { header: `${esc(m.author_name)} · ${date(m.created_at)}`, canReply }), state.current.attachments || []);
   const chat = chatEntries.map(x => x.html).join('') || `<div class="empty">${canReply ? 'Сообщений пока нет. Напишите первое сообщение.' : 'Сообщений пока нет. Здесь появится история переписки.'}</div>`;
-    const eventText = e => e.kind==='edited' ? 'изменены поля «'+e.new_value.split(',').map(key=>({title:'Название',description:'Описание',service_type:'Тип задачи'})[key]).join('», «')+'»' : e.kind==='priority'?'приоритет изменён на «'+(priorityNames[e.new_value]||e.new_value)+'»':e.kind==='service_budget'?(state.user.role==='customer'?'условия сопровождения обновлены':'лимит сопровождения изменён: '+(e.new_value==='unlimited'?'без ограничения':hours(Number(e.new_value)))):e.kind==='owner_help'?'отправлен запрос менеджеру на восстановление владельца':e.kind === 'reopen' ? 'заявка возвращена в работу: ' + esc(e.new_value) : e.kind === 'admin_status_correction' ? 'статус исправлен администратором на «' + esc(statusNames[e.new_value] || e.new_value) + '»' : e.kind === 'participants' ? 'состав участников заявки изменён' : e.kind === 'status' ? 'статус изменён на «' + esc(statusNames[e.new_value] || e.new_value) + '»' : e.kind === 'acceptance' ? (e.new_value === 'accepted' ? 'работа принята' : 'работа возвращена на доработку') : e.kind === 'decline' ? 'заказчик отказался от заявки' : e.kind === 'merged' ? `заявка объединена с №${esc(e.new_value)}` : e.kind === 'merged_from' ? `присоединена заявка №${esc(e.new_value)}` : 'ответственный изменён';
+    const eventText = e => e.kind==='support' ? (e.new_value==='separate'?'выбрана отдельная оплата':'работа включена в пакет Интегратора') : e.kind==='edited' ? 'изменены поля «'+e.new_value.split(',').map(key=>({title:'Название',description:'Описание',service_type:'Тип задачи'})[key]).join('», «')+'»' : e.kind==='priority'?'приоритет изменён на «'+(priorityNames[e.new_value]||e.new_value)+'»':e.kind==='service_budget'?(state.user.role==='customer'?'условия сопровождения обновлены':'лимит сопровождения изменён: '+(e.new_value==='unlimited'?'без ограничения':hours(Number(e.new_value)))):e.kind==='owner_help'?'отправлен запрос менеджеру на восстановление владельца':e.kind === 'reopen' ? 'заявка возвращена в работу: ' + esc(e.new_value) : e.kind === 'admin_status_correction' ? 'статус исправлен администратором на «' + esc(statusNames[e.new_value] || e.new_value) + '»' : e.kind === 'participants' ? 'состав участников заявки изменён' : e.kind === 'status' ? 'статус изменён на «' + esc(statusNames[e.new_value] || e.new_value) + '»' : e.kind === 'acceptance' ? (e.new_value === 'accepted' ? 'работа принята' : 'работа возвращена на доработку') : e.kind === 'decline' ? 'заказчик отказался от заявки' : e.kind === 'merged' ? `заявка объединена с №${esc(e.new_value)}` : e.kind === 'merged_from' ? `присоединена заявка №${esc(e.new_value)}` : 'ответственный изменён';
   const history = events.map(e => `<li><div>${esc(e.actor_name)}: ${eventText(e)}<small>${date(e.created_at)}</small></div></li>`).join('');
   const person = state.current.assignee_profile;
   if (!staff && state.detailTab === 'notes') state.detailTab = 'messages';
@@ -2746,6 +2750,7 @@ function renderDetail() {
   renderEstimate(t, estimates, staff);
   renderAcceptance(t, staff);
   renderOperations();
+  if (t.support) SupportUI.ticket(t, staff);
   renderTicketActions(t, estimates, canStatus);
   const descriptionPanel = document.querySelector('.description').parentElement;
   const ticketFiles = state.current.attachments || [];
@@ -2823,7 +2828,7 @@ function renderDetail() {
 }
 function renderTicketActions(t, estimates, canStatus) {
   if (state.user.role === 'customer' || t.status === 'closed') return;
-  const approved = estimates[0]?.state === 'approved';
+  const approved = estimates[0]?.state === 'approved' || t.support?.emergency;
   const assigned = t.assignee_id === state.user.id;
   const active = ['working', 'waiting'].includes(t.status);
   const button = (status, label, primary = false) => `<button type="button" class="button ${primary ? 'primary' : ''}" data-ticket-status="${status}">${label}</button>`;
@@ -2831,10 +2836,13 @@ function renderTicketActions(t, estimates, canStatus) {
   let actions = '';
   if (t.status === 'new' && approved) {
     hint = 'Оценка согласована. Начните работу, затем внесите фактическое время и передайте результат на проверку.';
+    if (t.support?.emergency) hint = 'Начните диагностику в пределах остатка пакета. Подтвердите приём заявки в переписке.';
     if (canStatus) actions = button('working', 'Начать работу', true);
   } else if (active) {
     hint = t.pending_hour_request ? 'Дождитесь согласования дополнительных часов. После этого можно передать результат на проверку.' : 'Работа выполнена? Внесите фактическое время, затем отправьте результат на проверку. Заказчик примет работу и закроет заявку.';
-    if (assigned && t.approved_minutes) actions += '<button type="button" class="button" id="go-to-time">Внести фактическое время</button>';
+    if (t.support && t.status==='working' && !t.work_started_at && canStatus)
+      actions += button('working','Зафиксировать начало работ', true);
+    if (assigned && approved) actions += '<button type="button" class="button" id="go-to-time">Внести фактическое время</button>';
     if (canStatus) {
       if (approved && !t.pending_hour_request) actions += button('done', 'Отправить на проверку', true);
       actions += t.status === 'waiting' ? button('working', 'Продолжить работу') : button('waiting', 'Ждать ответа заказчика');
@@ -2842,6 +2850,11 @@ function renderTicketActions(t, estimates, canStatus) {
   } else if (t.status === 'done') {
     hint = 'Результат отправлен на проверку. Заказчик примет работу и закроет заявку или вернёт её на доработку.';
     if (canStatus) actions = button('working', 'Продолжить доработку');
+  }
+  if (t.support && canStatus && t.status==='new' && !t.sla_wait_since) actions += button('waiting','Ждать данных заказчика');
+  if (t.support && t.status==='waiting' && !approved) {
+    hint = 'Ждём ответа заказчика. После его сообщения отсчёт продолжится.';
+    actions = canStatus ? button('new','Возобновить разбор') : '';
   }
   if (!canStatus && !assigned) hint += ' Статусом и фактическим временем управляет ответственный сотрудник.';
   document.querySelector('.ticket-progress')?.insertAdjacentHTML('beforeend', `<div class="form"><p>${hint}</p>${actions ? `<div class="row" style="flex-wrap:wrap;gap:8px">${actions}</div>` : ''}</div>`);
@@ -2911,7 +2924,7 @@ function renderEstimate(ticket, estimates, staff) {
   const latest = estimates[0];
   const isPm = isDispatcher();
   const legacy = latest && latest.effort_minutes === null && !latest.amount_rub;
-  const canCreate = staff && (ticket.assignee_id === state.user.id || isPm) && ticket.status !== 'closed' && (!latest || legacy || ['rejected', 'revision_requested', 'pm_revision_requested'].includes(latest.state));
+  const canCreate = !ticket.support?.emergency && staff && (ticket.assignee_id === state.user.id || isPm) && ticket.status !== 'closed' && (!latest || legacy || ['rejected', 'revision_requested', 'pm_revision_requested'].includes(latest.state));
   const canDecide = !staff && ticket.can_decide && latest?.state === 'pending' && ticket.status !== 'closed';
   const isPmReview = (isPm || ticket.can_review_estimate) && latest?.state === 'pending_pm' && ticket.status !== 'closed';
 
@@ -2933,7 +2946,7 @@ function renderEstimate(ticket, estimates, staff) {
   }).join('') : estimates.map(e => `
     <div class="estimate-version">
       <div class="row">
-        <strong>Версия ${e.version} · ${(e.amount_rub || 0).toLocaleString('ru-RU')} ₽</strong>
+        <strong>Версия ${e.version} · ${ticket.support_kind ? 'Из пакета' : `${(e.amount_rub || 0).toLocaleString('ru-RU')} ₽`}</strong>
         <span class="badge">${estimateNames[e.state] || e.state}</span>
       </div>
       <div class="muted">Оценка подготовлена · ${date(e.created_at)}</div>
@@ -2949,9 +2962,9 @@ function renderEstimate(ticket, estimates, staff) {
     <div class="pm-review-card" style="border: 2px solid var(--accent); border-radius: var(--radius); padding: 16px; margin: 16px 0; background: var(--surface-secondary);">
       <div class="eyebrow" style="color:var(--accent-ink);margin-bottom:6px">Проверка руководителем проектов (PM)</div>
       <h3 style="margin-top:0">Выставление оценки клиенту</h3>
-      <p>Оценка исполнителя: <strong>${perfHours} ч</strong> (${Math.round(perfHours * rateRub).toLocaleString('ru-RU')} ₽ по ставке ${rateRub.toLocaleString('ru-RU')} ₽/ч).</p>
+      <p>Оценка исполнителя: <strong>${perfHours} ч</strong> ${ticket.support_kind ? 'из пакета Интегратора' : `(${Math.round(perfHours * rateRub).toLocaleString('ru-RU')} ₽ по ставке ${rateRub.toLocaleString('ru-RU')} ₽/ч)`}</p>
       <form class="form" id="pm-review-form">
-        <div class="duration-inputs">
+        <div class="duration-inputs" ${ticket.support_kind?'hidden':''}>
           <label>Часы PM / QA / риски
             <input class="field" type="number" id="pm-hours-input" name="pm_hours" min="0" max="500" step="0.25" value="0">
           </label>
@@ -2959,8 +2972,8 @@ function renderEstimate(ticket, estimates, staff) {
             <input class="field" type="number" id="pm-custom-amount" name="custom_amount_rub" min="0" max="100000000" step="1" placeholder="Автоматический расчёт">
           </label>
         </div>
-        <p class="muted" id="pm-calc-preview">Итого клиенту: <strong>${Math.round(perfHours * rateRub).toLocaleString('ru-RU')} ₽</strong> (${perfHours} ч × ${rateRub.toLocaleString('ru-RU')} ₽/ч)</p>
-        <label>Пояснение для клиента (клиент не видит часы и ставку)
+        <p class="muted" id="pm-calc-preview" ${ticket.support_kind?'hidden':''}>Итого клиенту: <strong>${Math.round(perfHours * rateRub).toLocaleString('ru-RU')} ₽</strong> (${perfHours} ч × ${rateRub.toLocaleString('ru-RU')} ₽/ч)</p>
+        <label>Пояснение для клиента ${ticket.support_kind?'(добавим объём из пакета)':'(клиент не видит часы и ставку)'}
             <textarea class="field" name="client_note" maxlength="3000" placeholder="Что входит в стоимость работы">${esc(latest?.client_note || '')}</textarea>
         </label>
           ${latest?.note ? '<button type="button" class="button small" id="pm-copy-note">Скопировать внутреннюю заметку для редактирования</button><p class="muted">Проверьте текст перед отправкой: внутренняя заметка не публикуется автоматически.</p>' : ''}
@@ -3006,16 +3019,16 @@ function renderEstimate(ticket, estimates, staff) {
 
   const decide = canDecide ? `
     <div class="estimate-customer-offer" style="margin: 16px 0; padding: 16px; background: var(--surface-secondary); border-radius: var(--radius); border-left: 4px solid var(--accent);">
-      <div style="font-size: 24px; font-weight: 700; color: var(--accent-ink);">${(latest.amount_rub || 0).toLocaleString('ru-RU')} ₽</div>
+      <div style="font-size: 24px; font-weight: 700; color: var(--accent-ink);">${ticket.support_kind ? 'Из пакета без доплаты' : `${(latest.amount_rub || 0).toLocaleString('ru-RU')} ₽`}</div>
       ${latest.note ? `<p style="margin: 8px 0 0; color: var(--ink);">${esc(latest.note)}</p>` : ''}
     </div>
     <div class="row estimate-actions">
-      <button class="button primary" id="approve-estimate">Согласовать стоимость</button>
+      <button class="button primary" id="approve-estimate">${ticket.support_kind ? 'Согласовать часы' : 'Согласовать стоимость'}</button>
       <button class="button" id="revise-estimate">Запросить корректировку</button>
-      <button class="button" id="reject-estimate">Не согласен со стоимостью</button>
+      <button class="button" id="reject-estimate">Отклонить оценку</button>
     </div>
     <form class="form" id="revision-form" hidden>
-      <label>Желаемый бюджет, ₽ (необязательно)
+      <label ${ticket.support_kind?'hidden':''}>Желаемый бюджет, ₽ (необязательно)
         <input class="field" name="proposed_amount" type="number" min="0" step="500" placeholder="Например: 15000">
       </label>
       <label>Что скорректировать
@@ -3028,15 +3041,15 @@ function renderEstimate(ticket, estimates, staff) {
     </form>
   ` : '';
 
-  const estimateMoney = staff && latest && billingOn() ? `
+  const estimateMoney = !ticket.support_kind && staff && latest && billingOn() ? `
     <p class="notice">Тариф клиента: <strong>${rateRub.toLocaleString('ru-RU')} ₽/ч</strong>. Согласованная сумма: <strong>${(latest.amount_rub || 0).toLocaleString('ru-RU')} ₽</strong>.</p>
   ` : '';
 
   const decline = !staff && ticket.can_decline ? `<div class="decline-box"><p class="muted">Эту заявку создала команда. Если задача не нужна, откажитесь — заявка закроется без работы и оплаты.</p><button type="button" class="button" id="decline-ticket">Отменить задачу</button><form class="form" id="decline-form" hidden><label>Почему не нужна (необязательно)<textarea name="comment" maxlength="3000" placeholder="Например: уже решили своими силами"></textarea></label><div class="row"><button class="button primary">Отказаться от заявки</button><button type="button" class="button" id="cancel-decline">Отмена</button></div></form></div>` : '';
 
-  const title = staff ? 'Оценка трудозатрат и стоимости' : 'Стоимость работ';
+  const title = ticket.support_kind ? 'Работа по пакету' : staff ? 'Оценка трудозатрат и стоимости' : 'Стоимость работ';
   const needsAction = canCreate || canDecide || isPmReview;
-  const noEstimateText = staff ? 'Оценка ещё не подготовлена.' : 'Команда готовит расчёт стоимости.';
+  const noEstimateText = ticket.support?.emergency ? 'Аварийные работы в пределах пакета можно начать сразу.' : ticket.support_kind ? 'Объём работ нужно согласовать до начала.' : staff ? 'Оценка ещё не подготовлена.' : 'Команда готовит расчёт стоимости.';
 
   document.querySelector('.detail-grid>div:first-child>.panel.content').insertAdjacentHTML('afterend', `
     <section class="panel content estimate-panel ${needsAction ? 'needs-action' : ''}">
@@ -3046,7 +3059,7 @@ function renderEstimate(ticket, estimates, staff) {
       ${pendingPmNotice}
       ${pmRevisionNotice}
       ${pmReviewCard}
-      ${latest ? history : `<p class="muted">${noEstimateText}</p>`}
+      ${latest ? (ticket.support_kind && canDecide && estimates.length === 1 ? '' : history) : `<p class="muted">${noEstimateText}</p>`}
       ${estimateMoney}
       ${create}
       ${decide}
@@ -3090,7 +3103,7 @@ function renderEstimate(ticket, estimates, staff) {
     if (prev) prev.innerHTML = `Расчётная стоимость: ${rub(offer.calculated)} (${totalH} ч × ${rateRub.toLocaleString('ru-RU')} ₽/ч).<br>${offer.manual ? `Ручная цена: <strong>${rub(offer.final)}</strong>. Отклонение: ${offer.difference > 0 ? '+' : ''}${rub(offer.difference)}.` : `Итого клиенту: <strong>${rub(offer.final)}</strong>.`}`;
     const price = document.querySelector('#pm-client-price');
     const note = document.querySelector('#pm-client-note');
-    if (price) price.textContent = rub(offer.final);
+    if (price) price.textContent = ticket.support_kind ? `До ${Math.ceil(perfHours*4)*15} мин из пакета, без доплаты` : rub(offer.final);
     if (note) note.textContent = document.querySelector('#pm-review-form [name="client_note"]')?.value || 'Пояснение пока не заполнено';
   };
   document.querySelector('#pm-hours-input')?.addEventListener('input', updatePmPreview);
@@ -3150,7 +3163,7 @@ function renderEstimate(ticket, estimates, staff) {
     update(`/tickets/${ticket.id}/estimates/decision`, {
       estimate_id: latest.id,
       action: 'approve'
-    }, 'Стоимость согласована — команда приступает к работе');
+    }, ticket.support_kind ? 'Часы согласованы — команда приступает к работе' : 'Стоимость согласована — команда приступает к работе');
   });
 
   document.querySelector('#reject-estimate')?.addEventListener('click', () => {
@@ -3213,9 +3226,9 @@ function bindHourDecisions(t, submit) {
   document.querySelectorAll('[data-hours-approve],[data-hours-reject]').forEach(button => button.onclick = () => submit(`/tickets/${t.id}/hour-requests/${button.dataset.hoursApprove || button.dataset.hoursReject}/decision`, { action: button.dataset.hoursApprove ? 'approve' : 'reject' }));
 }
 function workEntryForms(t,assigned,remaining) {
-  const logForm = assigned && ['working', 'waiting', 'done'].includes(t.status) && t.approved_minutes ? `<form class="form" id="time-entry-form"><label>Дата работы<input class="field" type="date" name="work_date" value="${new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10)}" max="${new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10)}" required></label><small>Часы поступят администратору на подтверждение для выплаты.</small><div><span>Фактически потрачено</span><div class="duration-inputs"><label>Часы<input class="field" type="number" name="hours" min="0" step="1" max="${Math.floor(remaining / 60)}" placeholder="0" inputmode="numeric"></label><label>Минуты · необязательно<input class="field" type="number" name="minutes" min="0" max="60" step="1" placeholder="0" inputmode="numeric"></label></div><small>Например: 1 час и 30 минут. Пустое поле — 0. 60 минут = 1 час.</small></div><label>Что сделано<textarea name="note" data-draft="work-note-${t.id}" required minlength="3" maxlength="2000" placeholder="Кратко опишите результат работы"></textarea></label><button class="button primary" ${remaining < 1 ? 'disabled data-permanently-disabled="true"' : ''}>Внести время</button>${remaining > 0 ? `<button type="button" class="button" id="fill-remaining">Внести остаток ${hours(remaining)}</button>` : ''}</form>` : '';
+  const logForm = assigned && ['working', 'waiting', 'done'].includes(t.status) && (t.approved_minutes || t.support?.emergency) && !(t.support_kind && t.status === 'waiting') ? `<form class="form" id="time-entry-form"><label>Дата работы<input class="field" type="date" name="work_date" value="${new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10)}" max="${new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10)}" required></label><small>Часы поступят администратору на подтверждение для выплаты.</small><div><span>Фактически потрачено</span><div class="duration-inputs"><label>Часы<input class="field" type="number" name="hours" min="0" step="1" max="${Math.floor(remaining / 60)}" placeholder="0" inputmode="numeric"></label><label>Минуты · необязательно<input class="field" type="number" name="minutes" min="0" max="60" step="1" placeholder="0" inputmode="numeric"></label></div>${t.support_kind ? '<small data-support-charge aria-live="polite">Каждая запись округляется вверх до 15 минут только для пакета клиента.</small>' : '<small>Например: 1 час и 30 минут. Пустое поле — 0. 60 минут = 1 час.</small>'}</div><label>Что сделано<textarea name="note" data-draft="work-note-${t.id}" required minlength="3" maxlength="2000" placeholder="Кратко опишите результат работы"></textarea></label><button class="button primary" ${remaining < 1 ? 'disabled data-permanently-disabled="true"' : ''}>Внести время</button>${remaining > 0 ? `<button type="button" class="button" id="fill-remaining">Внести остаток ${hours(remaining)}</button>` : ''}</form>` : '';
 
-  const requestForm = assigned && ['working', 'waiting'].includes(t.status) && t.approved_minutes && !t.pending_hour_request ? `<form class="form" id="hour-request-form"><p class="muted">Запросите часы сверх согласованной оценки и укажите причину. Запрос поступит руководителю проектов (PM) на проверку.</p><label>Дополнительные часы<input class="field" type="number" name="hours" min="0.25" step="0.25" required></label><label>Почему нужны дополнительные часы<textarea name="reason" required minlength="3" maxlength="2000"></textarea></label><button class="button">Запросить согласование</button></form>` : '';
+  const requestForm = !t.support_kind && assigned && ['working', 'waiting'].includes(t.status) && t.approved_minutes && !t.pending_hour_request ? `<form class="form" id="hour-request-form"><p class="muted">Запросите часы сверх согласованной оценки и укажите причину. Запрос поступит руководителю проектов (PM) на проверку.</p><label>Дополнительные часы<input class="field" type="number" name="hours" min="0.25" step="0.25" required></label><label>Почему нужны дополнительные часы<textarea name="reason" required minlength="3" maxlength="2000"></textarea></label><button class="button">Запросить согласование</button></form>` : '';
 
   return {logForm,requestForm};
 }
@@ -3239,6 +3252,8 @@ function bindWorkEntries(t,remaining) {
   const timeMinutes = () => Number(timeForm.elements.hours.value) * 60 + Number(timeForm.elements.minutes.value);
   const validateTime = () => {
     const minutes = timeMinutes();
+    const charge = timeForm.querySelector('[data-support-charge]');
+    if (charge) charge.textContent = minutes ? `Из пакета спишется ${Math.ceil(minutes/15)*15} мин. В выплату попадёт ${minutes} мин.` : 'Каждая запись округляется вверх до 15 минут только для пакета клиента.';
     timeForm.elements.hours.setCustomValidity(minutes < 1 ? 'Укажите время: хотя бы 1 минуту.' : minutes > remaining ? `Осталось ${hours(remaining)}. Для превышения лимита согласуйте дополнительные часы.` : '');
   };
   timeForm?.addEventListener('input', validateTime);
@@ -3276,10 +3291,10 @@ function renderOperations(approvalsOnly = false) {
   const assigned = staff && t.assignee_id === state.user.id;
   const viewer = (staff && t.can_write === false) || !staff && t.visibility === 'organization' && state.organizations.some(o => o.id === t.organization_id && o.members.some(m => m.user_id === state.user.id && m.role === 'viewer'));
   const canDecide = !staff && t.can_decide;
-  const remaining = Math.max(0, (t.approved_minutes || 0) - (t.actual_minutes || 0));
+  const remaining = SupportUI.remaining(t);
   const progress = t.approved_minutes ? Math.min(100, Math.round(t.actual_minutes / t.approved_minutes * 100)) : 0;
   const rateRub = t.hourly_rate_rub || 3000;
-  const costRub = t.cost_rub || Math.round((t.approved_minutes || 0) / 60 * rateRub);
+  const costRub = t.support_kind ? 0 : t.cost_rub || Math.round((t.approved_minutes || 0) / 60 * rateRub);
   const actBadge = t.act_invoice ? `<span style="margin: 0 10px; color: var(--line)">|</span><a href="/api/billing/invoices/${t.act_invoice.id}/print" target="_blank" rel="noopener noreferrer" class="billing-doc-pill act" title="Открыть печатную форму акта">Акт №${esc(t.act_invoice.number)} ✓</a>` : '';
 
   const requests = staff ? hour_requests.map(r => {
@@ -3357,7 +3372,7 @@ function renderOperations(approvalsOnly = false) {
   const serviceList = serviceEntries.length ? serviceEntries.map(e => serviceEntryItem(e, { canDelete: e.author_id === state.user.id || isDispatcher() })).join('') : '<p class="muted">Созвонов и переписки по заявке пока не учтено.</p>';
   const serviceTotal = billingOn() ? `<div class="hours-finance"><span>Стоимость для заказчика: <strong>${(t.total_cost_rub ?? costRub).toLocaleString('ru-RU')} ₽</strong></span><span style="margin: 0 10px; color: var(--line)">|</span><span>оценка ${costRub.toLocaleString('ru-RU')} ₽ + сопровождение ${(t.service_cost_rub || 0).toLocaleString('ru-RU')} ₽</span></div>` : '';
 
-  const clientService = !staff && billingOn() ? `
+  const clientService = !t.support_kind && !staff && billingOn() ? `
     <section class="panel content">
       <h2>Сопровождение и общая стоимость</h2>
       <p>Консультации, созвоны и координация учитываются отдельно. В закрывающих документах они указываются строкой «Консультационное сопровождение и координация работ».</p>
@@ -3368,14 +3383,14 @@ function renderOperations(approvalsOnly = false) {
     </section>
   ` : '';
 
-  const serviceSection = staff ? `<section class="panel content operations-panel"><div class="row contractor-time-header"><h2>Трудозатраты подрядчика</h2>${t.can_write !== false ? `<button class="button small" type="button" id="open-service-form">${icon('clock', 14)}Учесть созвон или переписку</button>` : ''}</div><div class="hours-summary contractor-time-summary"><div><small>Фактическая работа</small><strong>${hours(t.actual_minutes || 0)}</strong></div><div><small>Оценки и переоценки</small><strong>${hours(t.assessment_minutes || 0)}</strong></div><div><small>Сопровождение</small><strong>${hours(serviceMins)}</strong></div><div><small>Всего к учёту подрядчику</small><strong>${hours(t.contractor_total_minutes || 0)}</strong></div></div><p class="muted">Всего — фактически внесённая работа, время всех версий оценки (включая отклонённые и пересмотренные), учтённые созвоны и переписка. Время уточнений нужно внести вручную и привязать к этой заявке.</p>${serviceTotal}<p class="muted">Подробности записей видны только команде. Заказчик видит стоимость работ и сопровождения.</p>${t.can_write !== false ? serviceForm(serviceTarget, serviceEntries) : ''}${serviceList}</section>` : '';
+  const serviceSection = staff && !t.support_kind ? `<section class="panel content operations-panel"><div class="row contractor-time-header"><h2>Трудозатраты подрядчика</h2>${t.can_write !== false ? `<button class="button small" type="button" id="open-service-form">${icon('clock', 14)}Учесть созвон или переписку</button>` : ''}</div><div class="hours-summary contractor-time-summary"><div><small>Фактическая работа</small><strong>${hours(t.actual_minutes || 0)}</strong></div><div><small>Оценки и переоценки</small><strong>${hours(t.assessment_minutes || 0)}</strong></div><div><small>Сопровождение</small><strong>${hours(serviceMins)}</strong></div><div><small>Всего к учёту подрядчику</small><strong>${hours(t.contractor_total_minutes || 0)}</strong></div></div><p class="muted">Всего — фактически внесённая работа, время всех версий оценки (включая отклонённые и пересмотренные), учтённые созвоны и переписка. Время уточнений нужно внести вручную и привязать к этой заявке.</p>${serviceTotal}<p class="muted">Подробности записей видны только команде. Заказчик видит стоимость работ и сопровождения.</p>${t.can_write !== false ? serviceForm(serviceTarget, serviceEntries) : ''}${serviceList}</section>` : '';
 
-  const canIssueAct = billingOn() && staff && canManageFinance() && !t.act_invoice && !t.act_invoice_id
+  const canIssueAct = !t.support_kind && billingOn() && staff && canManageFinance() && !t.act_invoice && !t.act_invoice_id
     && ['done', 'closed'].includes(t.status) && t.approved_minutes > 0;
   const issueAct = canIssueAct ? '<button type="button" class="button small" id="ticket-create-act">Сформировать акт</button>' : '';
-  const financeHtml = `<div class="hours-finance"><span>Ставка: <strong>${rateRub.toLocaleString('ru-RU')} ₽/ч</strong></span><span style="margin: 0 10px; color: var(--line)">|</span><span>Стоимость: <strong>${costRub.toLocaleString('ru-RU')} ₽</strong></span>${actBadge}${issueAct}</div>`;
+  const financeHtml = t.support_kind ? `<p class="muted">Из пакета списано ${hours(t.support.charged)}. Для выплаты учитываем фактическое время.</p>` : `<div class="hours-finance"><span>Ставка: <strong>${rateRub.toLocaleString('ru-RU')} ₽/ч</strong></span><span style="margin: 0 10px; color: var(--line)">|</span><span>Стоимость: <strong>${costRub.toLocaleString('ru-RU')} ₽</strong></span>${actBadge}${issueAct}</div>`;
 
-  const staffWorkSection = staff ? `<section class="panel content operations-panel" id="actual-work"><h2>${t.settlement?'Журнал времени по заявке':'Фактические трудозатраты'}</h2><p class="muted">Вносите время, которое действительно потратили на выполнение. После записи передайте готовый результат заказчику на проверку.</p><div class="hours-summary"><div><small>Согласовано</small><strong>${hours(t.approved_minutes || 0)}</strong></div><div><small>Выполнено</small><strong>${hours(t.actual_minutes || 0)}</strong></div><div><small>Осталось</small><strong>${hours(remaining)}</strong></div></div><div class="work-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="Использовано согласованных часов"><span style="width:${progress}%"></span></div>${billingOn() ? financeHtml : ''}${logForm}${entries ? `<h3>Записи времени</h3>${entries}` : '<p class="muted">Фактическое время пока не внесено.</p>'}${requests ? `<h3>Дополнительные часы</h3>${requests}` : ''}${requestForm}</section>` : '';
+  const staffWorkSection = staff ? `<section class="panel content operations-panel" id="actual-work"><h2>${t.settlement?'Журнал времени по заявке':'Фактические трудозатраты'}</h2><p class="muted">Вносите время, которое действительно потратили на выполнение. После записи передайте готовый результат заказчику на проверку.</p><div class="hours-summary"><div><small>${t.support?.emergency ? 'Порядок' : 'Согласовано'}</small><strong>${t.support?.emergency ? 'Аварийный' : hours(t.approved_minutes || 0)}</strong></div><div><small>Выполнено</small><strong>${hours(t.actual_minutes || 0)}</strong></div><div><small>Осталось</small><strong>${hours(remaining)}</strong></div></div><div class="work-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="Использовано согласованных часов"><span style="width:${progress}%"></span></div>${billingOn() ? financeHtml : ''}${logForm}${entries ? `<h3>Записи времени</h3>${entries}` : '<p class="muted">Фактическое время пока не внесено.</p>'}${requests ? `<h3>Дополнительные часы</h3>${requests}` : ''}${requestForm}</section>` : '';
 
   const customerRequestsSection = (!staff && customerRequests) ? `
     <section class="panel content operations-panel">
@@ -4114,7 +4129,7 @@ async function openTicketChat(id, mode = 'messages') {
 function threadControls(t) {
   const dispatch = isDispatcher();
   const editable = dispatch && t.status!=='closed';
-  const remaining=Math.max(0,(t.approved_minutes||0)-(t.actual_minutes||0));
+  const remaining=SupportUI.remaining(t);
   const {logForm,requestForm}=workEntryForms(t,t.assignee_id===state.user.id && t.can_write!==false,remaining);
   return `<aside class="inbox-info space-controls" aria-label="Управление заявкой">
     <div class="info-block"><span class="eyebrow">Заявка №${t.id}</span><strong>${esc(statusNames[t.status])}</strong>
@@ -4151,7 +4166,7 @@ function bindThreadControls(t) {
   const work=document.querySelector('#space-work');
   if (work) {
     bindDrafts(work);
-    bindWorkEntries(t,Math.max(0,(t.approved_minutes||0)-(t.actual_minutes||0)));
+    bindWorkEntries(t,SupportUI.remaining(t));
   }
   if (t.can_write!==false) renderTicketActions(t,state.current.estimates||[],state.user.role==='admin'||t.assignee_id===state.user.id);
 }
@@ -4748,8 +4763,8 @@ function renderAnalytics() {
   const a=state.analytics, f=state.analyticsFilters || {}, previous=a.previous_period || {};
   const fmt = value => value == null ? 'Нет данных' : Number(value).toLocaleString('ru-RU',{maximumFractionDigits:1});
   const delta = (current, prior) => current == null || prior == null ? 'Нет данных для сравнения' : `${current-prior>0?'+':''}${fmt(current-prior)} п.п. к предыдущему периоду`;
-  const labels={response:'Первый ответ',estimate:'Подготовка оценки',delivery:'Сдача работы'};
-  const metricKeys={response:'sla_response_met_pct',estimate:'sla_estimate_met_pct',delivery:'sla_delivery_met_pct'};
+  const labels={response:'Первый ответ',start:'Начало работ',estimate:'Подготовка оценки',delivery:'Сдача работы'};
+  const metricKeys={response:'sla_response_met_pct',start:'sla_start_met_pct',estimate:'sla_estimate_met_pct',delivery:'sla_delivery_met_pct'};
   const slaCards=Object.entries(labels).map(([key,label])=>{
     const d=a.sla_details[key], value=a[metricKeys[key]], prior=previous[metricKeys[key]];
     const goal=a.sla_target_pct==null?'Цель SLA не настроена':`Цель ${fmt(a.sla_target_pct)}%${value==null?'':value>=a.sla_target_pct?' · достигнута':' · ниже цели'}`;
@@ -5425,10 +5440,10 @@ function renderBilling() {
     ? `<button class="button" id="btn-company-profile">Реквизиты исполнителя</button><button class="button" id="btn-create-deposit">Пополнить баланс</button><button class="button" id="btn-create-invoice">Выставить счёт</button><button class="button primary" id="btn-create-act">${icon('plus', 16)}Сформировать акт</button>`
     : `<button class="button primary" id="btn-customer-deposit">${icon('plus', 16)}Пополнить депозит</button>`;
 
-  const availableTabs = staff ? ['docs', 'clients', 'service', 'tx'] : ['docs', 'tx'];
+  const availableTabs = staff ? ['docs', 'support', 'clients', 'service', 'tx'] : ['docs', 'support', 'tx'];
   const activeTab = availableTabs.includes(state.billingTab) ? state.billingTab : 'docs';
   const tabButton = (key, label, count) => `<button class="billing-tab ${activeTab === key ? 'active' : ''}" data-tab="${key}" role="tab" aria-selected="${activeTab === key}">${label}${count !== undefined ? ` <i>${count}</i>` : ''}</button>`;
-  const tabs = `<div class="billing-tabs" role="tablist" aria-label="Разделы биллинга">${tabButton('docs', 'Счета и акты', allDocs.length)}${staff ? tabButton('clients', 'Клиенты и тарифы', clients.length) : ''}${staff ? tabButton('service', 'Сопровождение', (b.service_entries || []).length) : ''}${tabButton('tx', 'История операций')}</div>`;
+  const tabs = `<div class="billing-tabs" role="tablist" aria-label="Разделы биллинга">${tabButton('docs', 'Счета и акты', allDocs.length)}${tabButton('support', 'Пакеты и SLA')}${staff ? tabButton('clients', 'Клиенты и тарифы', clients.length) : ''}${staff ? tabButton('service', 'Сопровождение', (b.service_entries || []).length) : ''}${tabButton('tx', 'История операций')}</div>`;
 
   const q = (state.billingSearch || '').trim().toLocaleLowerCase('ru-RU');
   const clientFilter = state.billingClientFilter || '';
@@ -5436,7 +5451,9 @@ function renderBilling() {
   const clientChip = clientFilter ? `<button type="button" class="billing-filter-pill active" id="billing-clear-client" title="Сбросить фильтр по клиенту">Клиент: ${esc(clientFilter)} ×</button>` : '';
 
   let content = '';
-  if (activeTab === 'docs') {
+  if (activeTab === 'support') {
+    content = '<div id="support-report" class="support-report" aria-live="polite"></div>';
+  } else if (activeTab === 'docs') {
     let docs = allDocs;
     const filter = state.billingFilter || 'all';
     if (filter === 'invoice') docs = docs.filter(d => d.doc_type === 'invoice');
@@ -5457,11 +5474,11 @@ function renderBilling() {
     const docRows = docs.map(d => {
       const typeBadge = d.doc_type === 'act' ? '<span class="billing-doc-pill act">Акт</span>' : '<span class="billing-doc-pill invoice">Счёт</span>';
       const clientName = d.organization_name || d.customer_name || d.client_name || 'Клиент';
-      const period = d.period_start && d.period_end ? `${formatRuDate(d.period_start)} – ${formatRuDate(d.period_end)}` : '';
+      const period = d.support_month ? `сопровождение · ${esc(d.support_month)}${d.support_through && d.support_through !== d.support_month ? ' — '+esc(d.support_through) : ''}` : d.period_start && d.period_end ? `${formatRuDate(d.period_start)} – ${formatRuDate(d.period_end)}` : '';
       let actionButtons = `<a href="/api/billing/invoices/${d.id}/print" target="_blank" rel="noopener" class="button small" aria-label="Печатная форма ${esc(d.number)}" title="Печатная форма / PDF">${icon('print', 15)}${staff ? '' : 'Открыть / PDF'}</a>`;
       if (canManage && d.status === 'issued') actionButtons = `${d.doc_type==='act'?(d.signed_at?'':`<button class="button small" data-mark-signed="${d.id}">Подтвердить подписание</button>`):`<button class="button small" data-mark-paid="${d.id}" data-receipt="${esc(d.number)} · ${rub(d.total_rub)}">Подтвердить оплату</button>`}${actionButtons}<button class="button small danger" data-mark-cancel="${d.id}" aria-label="Аннулировать ${esc(d.number)}" title="Аннулировать документ">✕</button>`;
       if (!staff && d.status === 'issued' && d.doc_type === 'invoice') actionButtons = `<span class="muted">Оплатите по реквизитам счёта. Менеджер подтвердит поступление.</span>${actionButtons}`;
-      return `<tr><td><div class="doc-cell">${typeBadge}<div><strong>№ ${esc(d.number)}</strong><small>${period ? 'за ' + period : 'от ' + formatRuDate(d.created_at)}</small></div></div></td>${staff ? `<td><strong>${esc(clientName)}</strong></td>` : ''}${staff ? `<td class="num">${hours(d.total_minutes)}</td>` : ''}<td class="num"><strong>${rub(d.total_rub)}</strong></td><td>${statusPill(d)}</td><td><div class="billing-actions">${actionButtons}</div></td></tr>`;
+      return `<tr><td><div class="doc-cell">${typeBadge}<div><strong>№ ${esc(d.number)}</strong><small>${period ? 'за ' + period : 'от ' + formatRuDate(d.created_at)}</small></div></div></td>${staff ? `<td><strong>${esc(clientName)}</strong></td>` : ''}${staff ? `<td class="num">${d.support_month ? 'Пакет' : hours(d.total_minutes)}</td>` : ''}<td class="num"><strong>${rub(d.total_rub)}</strong></td><td>${statusPill(d)}</td><td><div class="billing-actions">${actionButtons}</div></td></tr>`;
     }).join('');
     content = `${filterBar}${docs.length ? `<div class="table-scroll"><table class="billing-table"><thead><tr><th>Документ</th>${staff ? '<th>Клиент</th>' : ''}${staff ? '<th class="num">Объём</th>' : ''}<th class="num">Сумма</th><th>Статус</th><th><span class="visually-hidden">Действия</span></th></tr></thead><tbody>${docRows}</tbody></table></div>` : '<div class="empty"><strong>Документов нет</strong>По выбранному фильтру ничего не найдено.</div>'}`;
   } else if (activeTab === 'clients' && staff) {
@@ -5474,7 +5491,7 @@ function renderBilling() {
     const clientBar = `<div class="billing-filter-bar">${cPill('all', 'Все клиенты')}${cPill('debt', 'С долгом')}${cPill('unbilled', 'Готово к акту')}<div class="billing-filter-tools">${searchInput('Поиск по клиенту или ИНН')}</div></div>`;
     const clientRows = filteredClients.map(c => {
       const balance = c.balance_minutes || 0;
-      return `<tr><td><strong>${esc(c.name)}</strong><div class="billing-client-meta">${c.client_type === 'org' || ['org','organization'].includes(c.client_type) ? 'Организация' : 'Физлицо / прямой клиент'}</div></td><td><div>${c.inn ? `ИНН: ${esc(c.inn)}` : '<span class="muted">ИНН не указан</span>'}</div>${c.legal_address ? `<div class="billing-client-meta">${esc(c.legal_address)}</div>` : ''}</td><td class="num"><strong>${(c.hourly_rate_rub || 3000).toLocaleString('ru-RU')} ₽/ч</strong></td><td class="num"><strong style="color:${balance < 0 ? 'var(--late)' : 'var(--ink)'}">${rub(c.deposit_balance_rub ?? c.balance_rub)}</strong><div class="billing-client-meta">Резерв: ${rub(c.held_rub)} · доступно: ${rub(c.available_rub)}</div></td><td class="num"><strong>${hours(c.unbilled_minutes ?? c.unbilled_done_minutes ?? 0)}</strong></td><td><div class="billing-actions">${canManage?`<button class="button small" data-edit-client="${c.client_type}:${c.client_id}">Реквизиты</button><button class="button small" data-deposit-client="${c.client_type}:${c.client_id}">Пополнить</button><button class="button small primary" data-act-client="${c.client_type}:${c.client_id}">+ Акт</button>`:'Только просмотр'}</div></td></tr>`;
+      return `<tr><td><strong>${esc(c.name)}</strong><div class="billing-client-meta">${c.client_type === 'org' || ['org','organization'].includes(c.client_type) ? 'Организация' : 'Физлицо / прямой клиент'}</div></td><td><div>${c.inn ? `ИНН: ${esc(c.inn)}` : '<span class="muted">ИНН не указан</span>'}</div>${c.legal_address ? `<div class="billing-client-meta">${esc(c.legal_address)}</div>` : ''}</td><td class="num"><strong>${(c.hourly_rate_rub || 3000).toLocaleString('ru-RU')} ₽/ч</strong></td><td class="num"><strong style="color:${balance < 0 ? 'var(--late)' : 'var(--ink)'}">${rub(c.deposit_balance_rub ?? c.balance_rub)}</strong><div class="billing-client-meta">Резерв: ${rub(c.held_rub)} · доступно: ${rub(c.available_rub)}</div></td><td class="num"><strong>${hours(c.unbilled_minutes ?? c.unbilled_done_minutes ?? 0)}</strong></td><td><div class="billing-actions"><button class="button small" data-support-client="${c.client_type}/${c.client_id}">Пакет</button>${canManage?`<button class="button small" data-edit-client="${c.client_type}:${c.client_id}">Реквизиты</button><button class="button small" data-deposit-client="${c.client_type}:${c.client_id}">Пополнить</button><button class="button small primary" data-act-client="${c.client_type}:${c.client_id}">+ Акт</button>`:'Только просмотр'}</div></td></tr>`;
     }).join('');
     content = `${clientBar}<div class="table-scroll"><table class="billing-table"><thead><tr><th>Клиент</th><th>Реквизиты</th><th class="num">Ставка</th><th class="num">Депозит</th><th class="num">К актированию</th><th><span class="visually-hidden">Управление</span></th></tr></thead><tbody>${clientRows || '<tr><td colspan="6"><div class="empty"><strong>Клиентов не найдено</strong></div></td></tr>'}</tbody></table></div>`;
   } else if (activeTab === 'service' && staff) {
@@ -5511,8 +5528,17 @@ function renderBilling() {
 
   const history = b.has_historical_work ? '<a class="button primary" href="#reconciliation">Сверка по реестрам</a>' : '';
   const month = new Date().toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
-  shell('Биллинг и счета', history + actions, `${kpis}<div class="${staff ? 'split billing-split' : ''}"><section class="panel">${tabs}${content}</section>${side}</div><div id="billing-modal-slot"></div>`, { kicker: month.charAt(0).toUpperCase() + month.slice(1) });
+  const supportView = activeTab === 'support';
+  if (state.view === 'billing') syncRoute();
+  shell('Биллинг и счета', supportView ? '' : history + actions, `${supportView ? '' : kpis}<div class="${staff && activeTab !== 'support' ? 'split billing-split' : ''}"><section class="panel">${tabs}${content}</section>${activeTab==='support' ? '' : side}</div><div id="billing-modal-slot"></div>`, { kicker: supportView ? 'Пакеты сопровождения' : month.charAt(0).toUpperCase() + month.slice(1) });
 
+  if (supportView) SupportUI.render(document.querySelector('#support-report'), staff ? clients : [b], staff, canManage && staff);
+  document.querySelectorAll('[data-support-client]').forEach(btn=>btn.onclick=()=>{
+    state.supportKey = btn.dataset.supportClient;
+    state.supportMonth = '';
+    state.billingTab = 'support';
+    renderBilling();
+  });
   attachBillingHandlers();
   bindWorkspaceTabs();
 }
@@ -6214,6 +6240,8 @@ async function openHash(){
     const taskMatch=route.match(/^task\/(\d+)$/);if(taskMatch){if(state.user.role==='customer')return setView('tickets');return await TasksUI.open(Number(taskMatch[1]));}const match=route.match(/^(ticket|chat|ticket-chat)\/(\d+)$/);
     if(match?.[1]==='ticket-chat')return await openTicketChat(Number(match[2]));
     if(match)return await (match[1]==='ticket'?openTicket(Number(match[2])):openChat(Number(match[2])));
+    if(route==='billing/support'){state.billingTab='support';return await openBilling();}
+    if(route==='billing' && state.billingTab==='support')state.billingTab='docs';
     if(route==='admin')return setView(state.user.role==='admin'?'admin':'tickets');
     if(route==='reconciliation') return setView(state.user.role==='admin'?'reconciliation':'tickets');
     if(route==='payroll')return setView(state.user.role==='customer'?'tickets':'payroll');

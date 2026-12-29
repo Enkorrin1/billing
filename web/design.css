@@ -5255,3 +5255,47 @@ dialog.space-feed[open] {height:85dvh}
  .schedule-days span {min-width:0;padding:9px 0}
  .schedule-days button {grid-column:span 3;margin:6px 0 0;text-align:left}
 }
+
+/* Monthly support is one register, with the live balance beside contract terms. */
+.support-report { padding: clamp(14px, 2.2vw, 32px); font-size: 14px; line-height: 1.55; }
+.support-report h2, .support-ticket h2 { margin: 0; font-size: 18px; }
+.support-report progress { display: block; width: 100%; height: 12px; accent-color: var(--accent); margin: 8px 0; }
+.support-head, .support-tools, .support-balance { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.support-head { justify-content: space-between; }
+.support-tools { align-items: end; padding-bottom: 20px; margin-bottom: 22px; border-bottom: 1px solid var(--line); }
+.support-tools label { display: grid; gap: 6px; min-width: 0; color: var(--muted); font-weight: 600; font-size: 13px; }
+.support-tools select { width: 100%; max-width: 100%; min-width: 0; }
+.support-tools label:first-child { flex: 1 1 240px; max-width: 420px; }
+.support-balance { color: var(--muted); align-items: baseline; margin-top: 20px; gap: 9px; }
+.support-balance strong { font-size: 30px; letter-spacing: -.04em; color: var(--ink); }
+.support-overview, .support-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.support-overview { gap: clamp(20px, 5vw, 82px); margin-bottom: 24px; }
+.support-matrix > div { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--line-light); font-variant-numeric: tabular-nums; }
+.support-matrix > div:first-child, .support-matrix p, .support-quality p { color: var(--muted); font-size: 13px; }
+.support-matrix > div:first-child { padding-top: 0; }
+.support-quality { border-left: 3px solid var(--accent); background: var(--surface-soft); padding: 14px 18px; margin-bottom: 26px; }
+.support-quality p { margin: 4px 0 0; }
+.support-row { display: grid; grid-template-columns: 32px minmax(0, 1fr) minmax(140px, 22%) 90px; gap: 12px; padding: 14px 6px; width: 100%; align-items: center; border: 0; border-bottom: 1px solid var(--line-light); background: transparent; text-align: left; color: var(--ink); font: inherit; overflow-wrap: anywhere; }
+.support-row > :last-child { text-align: right; }
+button.support-row:hover, button.support-row:focus-visible { background: var(--accent-soft); cursor: pointer; }
+.support-level { color: var(--accent-ink); font-weight: 700; }
+.support-label, .support-row small { font-size: 12px; color: var(--muted); }
+.support-row small { display: block; margin-top: 3px; }
+.support-row small.team-late { color: var(--late); }
+.support-report summary { color: var(--accent-ink); padding: 10px 0; cursor: pointer; font-weight: 700; }
+.support-settings { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 8px; }
+.support-report .form { display: grid; gap: 12px; margin-top: 12px; max-width: 680px; }
+.support-report .form label { min-width: 0; font-size: 13px; }
+.support-report .form .field { width: 100%; margin-top: 6px; min-width: 0; }
+.support-premium { border: 1px solid var(--line); padding: 16px; min-width: 0; }
+.support-premium .support-fields { margin-bottom: 12px; }
+.support-ticket p { font-size: 13px; }
+#pm-review-form [hidden], .support-report [hidden] { display: none; }
+@media (max-width: 760px) {
+  .support-overview, .support-fields { grid-template-columns: minmax(0, 1fr); }
+  .support-tools label, .support-tools .button { width: 100%; }
+  .support-row { grid-template-columns: 24px minmax(0, 1fr) 64px; gap: 5px 10px; align-items: start; font-size: 13px; }
+  .support-row > :nth-child(3) { grid-row: 2; grid-column: 2 / -1; color: var(--muted); }
+  .support-label > :nth-child(3) { display: none; }
+  .support-matrix { font-size: 13px; }
+}

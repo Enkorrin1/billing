@@ -642,6 +642,7 @@ class BitrixSyncService:
                         (chat["customer_id"], chat.get("organization_id"), chat.get("assignee_id"), title[:200], title, stamp, stamp),
                     )
                     tid = cur.lastrowid
+                    self.core.support_sla.register(conn, tid)
                     conn.execute(
                         """INSERT INTO bitrix_message_map(chat_id, chat_message_id, attachment_id, bitrix_message_id, direction, created_at)
                         VALUES(?, NULL, NULL, ?, 'inbound', ?)""",
@@ -659,7 +660,7 @@ class BitrixSyncService:
                 raw_tid = raw_text[len("/approve "):].strip().lstrip("#№")
                 if raw_tid.isdigit():
                     tid = int(raw_tid)
-                    ticket = conn.execute("SELECT id, customer_id, organization_id, status FROM tickets WHERE id=?", (tid,)).fetchone()
+                    ticket = conn.execute("SELECT id, customer_id, organization_id, status FROM tickets WHERE id=? AND support_plan_id IS NULL", (tid,)).fetchone()
                     if ticket and (ticket["customer_id"] == chat["customer_id"] or (chat.get("organization_id") and ticket["organization_id"] == chat.get("organization_id"))):
                         stamp = _now_iso()
                         conn.execute(

@@ -256,6 +256,28 @@ class Bots(unittest.TestCase):
         self.assertIn("зарегистрируйтесь", self.last_payload()["text"])
         self.assertEqual(self.sql("SELECT * FROM tickets"), [])
 
+    def test_package_approval_and_revision_do_not_offer_rubles(self):
+        self.link()
+        with desk.db() as conn:
+            conn.execute("INSERT INTO staff_functions VALUES(?,'integrator')", (self.staff["id"],))
+            conn.execute("UPDATE bot_preferences SET channel='both' WHERE user_id=?", (self.user["id"],))
+        self.admin.put(f"/api/billing/support/user/{self.user['id']}",
+                       json=dict(month=desk.support_sla.month_of(desk.now()), code="plus")).raise_for_status()
+        ticket = self.ticket()
+        self.admin.patch(f"/api/tickets/{ticket}/assignee", json={"assignee_id": self.staff["id"]}).raise_for_status()
+        self.admin.put(f"/api/billing/support-ticket/{ticket}", json={"kind": "diagnosis"}).raise_for_status()
+        estimate = self.estimate(ticket)
+        for action in (lambda: None, lambda: self.show_ticket(ticket), lambda: self.click("Одобрить")):
+            action()
+            text = self.last_payload()["text"]
+            self.assertIn("150 мин", text)
+            self.assertNotIn("₽", text)
+        self.show_ticket(ticket)
+        self.click("Запросить корректировку")
+        self.send(text="Проверьте только доступ")
+        self.assertEqual(self.sql("SELECT state FROM estimates WHERE id=?", (estimate,))[0]["state"], "revision_requested")
+        self.assertNotIn("рублях", self.last_payload()["text"])
+
     def test_estimate_confirmation_across_messengers_and_stale_buttons(self):
         self.link()
         self.link("max")

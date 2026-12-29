@@ -17,6 +17,7 @@ test('global search finds authorized tasks by title and id, customer sees none',
     let inserted = false;
     const ctx = vm.createContext({state:{user:{role},tickets:[],chats:[],teamWorkspace:{tasks:[{id:71,title:'Проверить интеграцию',status:'new'}]}},
       document:{querySelector:()=>inserted?backdrop:null,querySelectorAll:()=>[],body:{insertAdjacentHTML(){inserted=true}}},
+      ticketShortcuts:()=>({pinned:[],recent:[]}),
       icon:()=>'',esc:String,effectiveTheme:()=> 'light',statusNames:{},TasksUI:{},setTimeout});
     vm.runInContext(fn('openPalette')+';openPalette()',ctx);
     assert.equal(list.innerHTML.includes('№71'), role === 'employee');

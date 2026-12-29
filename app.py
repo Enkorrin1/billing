@@ -44,6 +44,7 @@ except Exception:
 
 import mailer
 import billing_ledger
+import support_sla
 import admin
 import team_management
 import company_chat
@@ -864,6 +865,7 @@ def init_db():
             updated_by INTEGER NOT NULL, updated_at TEXT NOT NULL)""")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_time_entries_author_date ON time_entries(author_id,work_date)")
         billing_ledger.migrate(conn)
+        support_sla.migrate(conn)
         billing_ledger.sync_reservations(conn)
 
 
@@ -1358,6 +1360,8 @@ def customer_next_step(ticket, estimate, conn=None, user=None):
         return "Работа идёт"
     if not ticket["assignee_id"]:
         return "Ожидает обработки"
+    if "support_kind" in ticket.keys() and support_sla.emergency(ticket):
+        return "Приступаем к диагностике в рамках пакета"
     est = dict(estimate) if estimate else {}
     if not estimate or est.get("state") == "pending_pm" or (est.get("effort_minutes") is None and not est.get("amount_rub")):
         return "Готовим оценку"
@@ -1386,6 +1390,8 @@ def customer_auto_approve_rub(conn, customer_id):
 def auto_approve_estimate(conn, ticket_id, customer_id, estimate_id, amount_rub):
     """Оценку в пределах лимита заказчика одобряем сразу — его не дёргаем по мелким задачам."""
     ticket = conn.execute("SELECT * FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+    if ticket["support_kind"] or (ticket["sla_hold_until"] and ticket["sla_hold_until"] > now()):
+        return False
     customer = conn.execute("SELECT * FROM users WHERE id=?", (customer_id,)).fetchone()
     if not customer or not customer_can_decide(conn, ticket, customer):
         return False
@@ -1395,6 +1401,7 @@ def auto_approve_estimate(conn, ticket_id, customer_id, estimate_id, amount_rub)
     stamp = now()
     conn.execute("UPDATE estimates SET state='approved',customer_comment=?,decided_at=? WHERE id=?",
                  (f"Одобрено автоматически: в пределах лимита {auto_limit_rub:,} ₽".replace(",", " "), stamp, estimate_id))
+    support_sla.waiting(conn, ticket, stamp, False)
     if ticket["status"] in ("new", "waiting"):
         conn.execute("UPDATE tickets SET status='working', updated_at=? WHERE id=?", (stamp, ticket_id))
     dispatch_webhooks("estimate.decided", {"event": "estimate.decided", "ticket_id": ticket_id, "action": "approve",
@@ -2148,6 +2155,9 @@ class BillingDepositCreate(BaseModel):
 
 
 class BillingDocumentCreate(BaseModel):
+    support_month: support_sla.Month | None = None
+    support_annual: bool = False
+    support_revision: int | None = None
     doc_type: Literal["invoice", "act"]
     client_type: Literal["org", "user"]
     client_id: int
@@ -2336,6 +2346,11 @@ def design():
 @app.get("/design-concepts")
 def design_concepts():
     return FileResponse(ROOT / "web" / "design-concepts.html")
+
+
+@app.get("/support.js")
+def support_script():
+    return FileResponse(ROOT / "web" / "support.js", media_type="text/javascript", headers=NO_CACHE)
 
 
 @app.get("/main.js")
@@ -3053,7 +3068,7 @@ def add_service_entry(data: ServiceEntryCreate, desk_session: str | None = Cooki
             raise HTTPException(404, "Клиент не найден")
         org = customer_organization(conn, data.customer_id)
         if data.ticket_id is not None:
-            ticket = conn.execute("SELECT customer_id,organization_id,service_limit_minutes FROM tickets WHERE id=?", (data.ticket_id,)).fetchone()
+            ticket = conn.execute("SELECT customer_id,organization_id,service_limit_minutes,support_kind FROM tickets WHERE id=?", (data.ticket_id,)).fetchone()
             same_client = ticket and (ticket["customer_id"] == data.customer_id or
                                       (org is not None and ticket["organization_id"] == org["id"]))
             if not same_client:
@@ -3062,6 +3077,8 @@ def add_service_entry(data: ServiceEntryCreate, desk_session: str | None = Cooki
             assigned = conn.execute("SELECT assignee_id FROM tickets WHERE id=?",(data.ticket_id,)).fetchone()[0]
             if user["role"] == "employee" and not user["is_manager"] and assigned != user["id"] and membership in ("observer","reviewer"):
                 raise HTTPException(403,"Участник с доступом к просмотру не вносит платное сопровождение")
+            if ticket["support_kind"]:
+                raise HTTPException(409, "По пакету вносите время в журнал заявки. Платное сопровождение оформите отдельно")
             if ticket["service_limit_minutes"] is not None:
                 used = conn.execute("SELECT COALESCE(SUM(minutes),0) FROM service_entries WHERE is_billable=1 AND ticket_id=?", (data.ticket_id,)).fetchone()[0]
                 if used + data.minutes > ticket["service_limit_minutes"]:
@@ -3213,6 +3230,7 @@ def ticket_from_chat(chat_id: int, data: ChatTicketCreate, desk_session: str | N
                 message["body"], "new", stamp, stamp, org["id"] if org else None,
                 "organization" if org else "private", (datetime.now(timezone.utc)+timedelta(hours=24)).isoformat(),
                 (datetime.now(timezone.utc)+timedelta(days=3)).isoformat()))
+        support_sla.register(conn, cursor.lastrowid)
         conn.execute("""INSERT INTO attachments(ticket_id,author_id,filename,stored_name,content_type,size,created_at)
             SELECT ?,author_id,filename,stored_name,content_type,size,? FROM attachments
             WHERE chat_id=? AND chat_message_id=?""", (cursor.lastrowid, stamp, chat_id, data.message_id))
@@ -3458,6 +3476,7 @@ def work_queue(desk_session: str | None = Cookie(default=None)):
     with db() as conn:
         ticket_rows = conn.execute("""SELECT t.id,t.title,t.status,t.customer_id,t.assignee_id,t.updated_at,
             t.response_due_at,t.estimate_due_at,t.delivery_due_at,t.first_staff_response_at,t.priority,
+            t.start_due_at,t.work_started_at,t.support_kind,t.sla_hold_until,t.sla_wait_since,
             c.name AS customer_name,a.name AS assignee_name,
             (SELECT author_id FROM messages WHERE ticket_id=t.id ORDER BY id DESC LIMIT 1) AS last_author_id,
             (SELECT state FROM estimates WHERE ticket_id=t.id ORDER BY version DESC LIMIT 1) AS estimate_state,
@@ -3491,6 +3510,12 @@ def work_queue(desk_session: str | None = Cookie(default=None)):
             action, priority = "Ожидаем согласования дополнительных часов", 3
         elif row["estimate_state"] == "pending" and row["effort_minutes"] is not None:
             action, priority = "Ожидаем решения заказчика", 3
+        elif row["sla_hold_until"] and row["sla_hold_until"] > now():
+            action, priority = "Пакет исчерпан — согласовать перенос или доплату", 1
+        elif row["sla_wait_since"]:
+            action, priority = "Ожидаем ответа заказчика", 3
+        elif support_sla.emergency(row) and row["status"] != "done":
+            action, priority = ("Начать диагностику" if not row["work_started_at"] else "Продолжить диагностику"), 1
         elif row["effort_minutes"] is None or row["estimate_state"] == "rejected":
             action, priority = "Оценить трудозатраты", 2
         elif row["status"] == "done":
@@ -3504,6 +3529,8 @@ def work_queue(desk_session: str | None = Cookie(default=None)):
         due_candidates = []
         if row["first_staff_response_at"] is None and row["response_due_at"]:
             due_candidates.append((row["response_due_at"], "Ответить заказчику"))
+        if row["start_due_at"] and not row["work_started_at"] and row["status"] != "done":
+            due_candidates.append((row["start_due_at"], "Начать работу"))
         if row["effort_minutes"] is None and row["estimate_due_at"]:
             due_candidates.append((row["estimate_due_at"], "Подготовить оценку"))
         if row["delivery_due_at"] and row["status"] not in ("done", "closed"):
@@ -3592,7 +3619,8 @@ def add_ticket_service(conn, user, data: TicketCreate):
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (customer_id, assignee_id, user["id"], data.title.strip(), data.description.strip(), "new", stamp, stamp,
          organization["id"] if organization else None, data.visibility, response_due, estimate_due, data.service_type, data.priority))
-    if user["role"] != "customer":
+    contracted = support_sla.register(conn, cursor.lastrowid)
+    if user["role"] != "customer" and not contracted:
         conn.execute("UPDATE tickets SET first_staff_response_at=? WHERE id=?", (stamp, cursor.lastrowid))
     auto_approved = False
     if data.effort_minutes is not None:
@@ -3604,6 +3632,10 @@ def add_ticket_service(conn, user, data: TicketCreate):
             (cursor.lastrowid, user["id"], 1, amount * 100, data.assessment_minutes or 1,
              data.estimate_note.strip(), "pending", stamp, data.effort_minutes, amount, rate))
         auto_approved = auto_approve_estimate(conn, cursor.lastrowid, customer_id, estimate.lastrowid, amount)
+        if contracted:
+            created = conn.execute("SELECT * FROM tickets WHERE id=?", (cursor.lastrowid,)).fetchone()
+            support_sla.respond(conn, created, stamp)
+            support_sla.waiting(conn, created, stamp, not auto_approved)
     if user["role"] == "customer":
         for admin in conn.execute("SELECT id FROM users WHERE (role='admin' OR is_manager=1) AND active=1"):
             notify(conn, admin["id"], cursor.lastrowid, "new_ticket", f"Новая заявка №{cursor.lastrowid}: {data.title.strip()}")
@@ -3845,6 +3877,8 @@ def get_ticket(ticket_id: int, desk_session: str | None = Cookie(default=None)):
             item["settlement"] = settlement_data(conn, ticket_id)
         if user["role"] != "customer":
             item["intake"] = intake_info(conn, ticket, user)
+        if ticket["support_plan_id"]:
+            item["support"] = support_sla.ticket_info(conn, ticket, user["role"] != "customer", now())
         public_item = customer_record(conn, item, user)
         return {"ticket": public_item, "messages": [message_dict(x, user) for x in messages],
             "meeting_summaries": [customer_record(conn, x, user) for x in summaries], "read_state": reads,
@@ -3863,6 +3897,7 @@ def create_estimate(ticket_id: int, data: EstimateCreate, desk_session: str | No
     user = current_user(desk_session)
     require_staff(user)
     with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         ticket = ticket_for(conn, ticket_id, user)
         is_dispatcher = (user["role"] == "admin" or bool(dict(user).get("is_manager")))
         if ticket["assignee_id"] != user["id"] and not is_dispatcher:
@@ -3888,6 +3923,11 @@ def create_estimate(ticket_id: int, data: EstimateCreate, desk_session: str | No
         should_send = is_dispatcher and (data.send_to_customer is not False)
         state = "pending" if should_send else "pending_pm"
         client_note = data.client_note.strip() if data.client_note else ""
+        if ticket["support_kind"]:
+            note = support_sla.offer(conn, ticket, stamp, data.effort_minutes, data)
+            amount_rub = 0
+            if should_send:
+                client_note = note
 
         cursor = conn.execute("""INSERT INTO estimates(
             ticket_id, author_id, version, amount_minor, assessment_minutes, note, state,
@@ -3903,14 +3943,18 @@ def create_estimate(ticket_id: int, data: EstimateCreate, desk_session: str | No
 
         estimate_id = cursor.lastrowid
         conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (stamp, ticket_id))
-        if ticket["first_staff_response_at"] is None:
-            conn.execute("UPDATE tickets SET first_staff_response_at=? WHERE id=?", (stamp, ticket_id))
+        if not ticket["support_plan_id"] or should_send:
+            support_sla.respond(conn, ticket, stamp)
 
         if should_send:
-            if auto_approve_estimate(conn, ticket_id, ticket["customer_id"], estimate_id, amount_rub):
+            if ticket["support_kind"]:
+                text = f"Согласуйте оценку по заявке №{ticket_id}. {client_note}"
+            elif auto_approve_estimate(conn, ticket_id, ticket["customer_id"], estimate_id, amount_rub):
                 text = f"Оценка стоимости заявки №{ticket_id} ({amount_rub:,} ₽) одобрена автоматически по вашему лимиту".replace(",", " ")
             else:
                 text = f"Оценка стоимости заявки №{ticket_id} ({amount_rub:,} ₽) готова к рассмотрению".replace(",", " ")
+            if ticket["support_plan_id"] and latest_estimate(conn, ticket_id)["state"] == "pending":
+                support_sla.waiting(conn, ticket, stamp, True)
             for recipient in customer_recipients(conn, ticket):
                 notify(conn, recipient, ticket_id, "estimate", text)
         else:
@@ -3960,6 +4004,10 @@ def pm_review_estimate(ticket_id: int, estimate_id: int, data: EstimatePmReview,
         else:
             amount_rub = (total_billable * rate_rub + 30) // 60
         client_note = data.client_note.strip()
+        if ticket["support_kind"]:
+            client_note = support_sla.offer(conn, ticket, stamp, performer_mins, data)
+            amount_rub = 0
+        support_sla.respond(conn, ticket, stamp)
 
         conn.execute("""UPDATE estimates SET
             pm_effort_minutes=?, total_billable_minutes=?, hourly_rate_rub=?,
@@ -3970,10 +4018,14 @@ def pm_review_estimate(ticket_id: int, estimate_id: int, data: EstimatePmReview,
              client_note, user["id"], stamp, estimate_id))
         conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (stamp, ticket_id))
 
-        if auto_approve_estimate(conn, ticket_id, ticket["customer_id"], estimate_id, amount_rub):
+        if ticket["support_kind"]:
+            text = f"Согласуйте оценку по заявке №{ticket_id}. {client_note}"
+        elif auto_approve_estimate(conn, ticket_id, ticket["customer_id"], estimate_id, amount_rub):
             text = f"Оценка стоимости заявки №{ticket_id} ({amount_rub:,} ₽) одобрена автоматически по вашему лимиту".replace(",", " ")
         else:
             text = f"Оценка стоимости заявки №{ticket_id} ({amount_rub:,} ₽) готова к рассмотрению".replace(",", " ")
+        if ticket["support_plan_id"] and latest_estimate(conn, ticket_id)["state"] == "pending":
+            support_sla.waiting(conn, ticket, stamp, True)
         for recipient in customer_recipients(conn, ticket):
             notify(conn, recipient, ticket_id, "estimate", text)
 
@@ -4006,6 +4058,11 @@ def decide_estimate_service(conn, user, ticket_id: int, data: EstimateDecision):
     new_state = {"approve": "approved", "reject": "rejected", "request_revision": "revision_requested"}[data.action]
     stamp = now()
 
+    if ticket["support_kind"] and data.action == "approve":
+        support_sla.available(conn, ticket, support_sla.month_of(stamp), support_sla.units(estimate["effort_minutes"]))
+    if data.action == "approve" and not ticket["support_kind"] and estimate["amount_rub"] > 0:
+        support_sla.release_hold(conn, ticket, stamp)
+    support_sla.waiting(conn, ticket, stamp, False)
     prop_amount = data.proposed_amount_rub
     conn.execute("""UPDATE estimates SET state=?,customer_comment=?,proposed_effort_minutes=?,proposed_amount_rub=?,decided_at=? WHERE id=?""",
                  (new_state, data.comment.strip() or None,
@@ -4020,7 +4077,8 @@ def decide_estimate_service(conn, user, ticket_id: int, data: EstimateDecision):
         conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (stamp, ticket_id))
 
     amount_str = f" ({estimate['amount_rub']:,} ₽)".replace(",", " ") if dict(estimate).get("amount_rub") else ""
-    decision_text = {"approved": f"согласовал стоимость{amount_str}", "rejected": "отклонил оценку", "revision_requested": "запросил корректировку"}[new_state]
+    approval = "согласовал часы из пакета" if ticket["support_kind"] else f"согласовал стоимость{amount_str}"
+    decision_text = {"approved": approval, "rejected": "отклонил оценку", "revision_requested": "запросил корректировку"}[new_state]
     if ticket["assignee_id"]:
         notify(conn, ticket["assignee_id"], ticket_id, "estimate_decision",
                f"Заказчик {decision_text} по заявке №{ticket_id}")
@@ -4068,8 +4126,16 @@ def add_message_service(conn, user, ticket_id: int, data: MessageCreate):
                           (ticket_id, user["id"], body, stamp, data.request_id, reply_to))
     conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (stamp, ticket_id))
     mark_read(conn, "ticket", ticket_id, user["id"], cursor.lastrowid)
-    if user["role"] != "customer" and ticket["first_staff_response_at"] is None:
-        conn.execute("UPDATE tickets SET first_staff_response_at=? WHERE id=?", (stamp, ticket_id))
+    if user["role"] != "customer":
+        support_sla.respond(conn, ticket, stamp)
+    elif ticket["sla_wait_since"] and ticket["status"] == "waiting":
+        pending = latest_estimate(conn, ticket_id)
+        if not pending or pending["state"] != "pending":
+            support_sla.waiting(conn, ticket, stamp, False)
+            resumed = "working" if ticket["work_started_at"] or approved_minutes(conn, ticket_id) else "new"
+            conn.execute("UPDATE tickets SET status=? WHERE id=?", (resumed, ticket_id))
+            conn.execute("INSERT INTO ticket_events(ticket_id,actor_id,kind,old_value,new_value,created_at) VALUES(?,?,'status','waiting',?,?)",
+                         (ticket_id, user["id"], resumed, stamp))
     recipient = ticket["assignee_id"] if user["role"] == "customer" else None
     if user["role"] != "customer":
         for customer_id in customer_recipients(conn, ticket):
@@ -4147,6 +4213,8 @@ def _apply_ticket_assignment(conn, ticket_id, assignee_id, user, after_commit):
             raise HTTPException(422, "Сотрудник не найден")
     if ticket["assignee_id"] == assignee_id:
         return False
+    if ticket["support_kind"] and not support_sla.integrator(conn, assignee_id):
+        raise HTTPException(409, "Назначьте Интегратора для работы по пакету")
 
     stamp = now()
     conn.execute("UPDATE tickets SET assignee_id=?,updated_at=? WHERE id=?", (assignee_id, stamp, ticket_id))
@@ -4182,12 +4250,17 @@ def _apply_ticket_priority(conn, ticket_id, priority, user, after_commit):
     old_priority = dict(ticket).get("priority") or "normal"
     if old_priority == priority:
         return None
+    if ticket["support_kind"] and (priority in ("urgent", "high")) != support_sla.emergency(ticket):
+        if latest_estimate(conn, ticket_id) or ticket["work_started_at"]:
+            raise HTTPException(409, "Нельзя менять порядок согласования после оценки или начала работ")
 
     stamp = now()
     conn.execute("UPDATE tickets SET priority=?,updated_at=? WHERE id=?", (priority, stamp, ticket_id))
     conn.execute("INSERT INTO ticket_events(ticket_id,actor_id,kind,old_value,new_value,created_at) VALUES(?,?,?,?,?,?)",
                  (ticket_id, user["id"], "priority", old_priority, priority, stamp))
-    if ticket["first_staff_response_at"] is None:
+    if ticket["support_plan_id"]:
+        support_sla.refresh(conn, ticket_id)
+    elif ticket["first_staff_response_at"] is None:
         created = datetime.fromisoformat(ticket["created_at"])
         sla_hours = {"urgent": (2, 12), "high": (4, 24), "normal": (24, 72), "low": (48, 120)}
         resp_h, est_h = sla_hours.get(priority, (24, 72))
@@ -4243,6 +4316,8 @@ def edit_ticket(ticket_id: int, data: TicketEdit, desk_session: str | None = Coo
             event = _apply_ticket_priority(conn, ticket_id, data.priority, user, after_commit)
             if event:
                 dispatch_webhooks("ticket.priority_changed", event, conn=conn)
+        if ticket["support_kind"] and data.service_type in ("development", "new_development", "integration"):
+            raise HTTPException(409, "Разработка и интеграции оплачиваются отдельно")
         changed = [key for key, value in fields.items() if ticket[key] != value]
         if changed:
             stamp = now()
@@ -4271,7 +4346,19 @@ def _transition_ticket_status(conn, ticket_id, status, user, after_commit):
     ticket = ticket_for(conn, ticket_id, user)
     if ticket["status"] == "closed" and status != "closed":
         raise HTTPException(409, "Закрытую заявку возвращает в работу менеджер с указанием причины")
+    if ticket["support_plan_id"] and ticket["sla_wait_since"] and status != "waiting":
+        pending = latest_estimate(conn, ticket_id)
+        if pending and pending["state"] == "pending":
+            raise HTTPException(409, "Дождитесь решения заказчика по оценке")
     if ticket["status"] == status:
+        if status == "working" and ticket["support_plan_id"] and not ticket["work_started_at"]:
+            if ticket["assignee_id"] != user["id"] and user["role"] != "admin":
+                raise HTTPException(403, "Начало работы фиксирует ответственный")
+            stamp = now()
+            if ticket["support_kind"]:
+                support_sla.available(conn, ticket, support_sla.month_of(stamp))
+            conn.execute("UPDATE tickets SET work_started_at=?,updated_at=? WHERE id=?", (stamp, stamp, ticket_id))
+            return ticket_dict(ticket_for(conn, ticket_id, user)), None
         return ticket_dict(ticket), None
 
     dispatcher = user["role"] == "admin" or bool(user["is_manager"])
@@ -4280,7 +4367,7 @@ def _transition_ticket_status(conn, ticket_id, status, user, after_commit):
     # Закрытие — это приёмка работы заказчиком. Без неё закрыть может только руководитель.
     if status == "closed" and ticket["status"] != "closed" and not dispatcher:
         raise HTTPException(403, "Отправьте работу на проверку: заявку закроет заказчик после приёмки")
-    if status in ("working", "done", "closed"):
+    if status in ("working", "done", "closed") and not support_sla.emergency(ticket):
         estimate = latest_estimate(conn, ticket_id)
         if not estimate or estimate["state"] != "approved" or estimate["effort_minutes"] is None:
             raise HTTPException(409, "Для выполнения нужно одобрение оценки заказчиком")
@@ -4291,6 +4378,13 @@ def _transition_ticket_status(conn, ticket_id, status, user, after_commit):
         raise HTTPException(409, "Перед завершением внесите фактически потраченное время")
 
     stamp = now()
+    if status == "working" and ticket["support_kind"]:
+        support_sla.available(conn, ticket, support_sla.month_of(stamp))
+        if not support_sla.integrator(conn, ticket["assignee_id"]):
+            raise HTTPException(409, "Назначьте Интегратора")
+    support_sla.waiting(conn, ticket, stamp, status == "waiting")
+    if status == "working" and ticket["support_plan_id"]:
+        conn.execute("UPDATE tickets SET work_started_at=COALESCE(work_started_at,?) WHERE id=?", (stamp, ticket_id))
     conn.execute("UPDATE tickets SET status=?,updated_at=? WHERE id=?", (status, stamp, ticket_id))
     conn.execute("INSERT INTO ticket_events(ticket_id,actor_id,kind,old_value,new_value,created_at) VALUES(?,?,?,?,?,?)",
                  (ticket_id, user["id"], "status", ticket["status"], status, stamp))
@@ -4515,15 +4609,23 @@ def add_time_entry_service(conn, user, ticket_id, data):
         raise HTTPException(409, "Сначала переведите согласованную заявку в работу")
     if not data.note.strip():
         raise HTTPException(422, "Опишите выполненную работу")
-    if actual_minutes(conn, ticket_id) + data.minutes > approved_minutes(conn, ticket_id):
+    approved = approved_minutes(conn, ticket_id)
+    if not support_sla.emergency(ticket) and actual_minutes(conn, ticket_id) + data.minutes > approved:
         raise HTTPException(409, "Превышен согласованный лимит часов. Запросите дополнительные часы")
     stamp = now()
     work_date = data.work_date or payroll.work_today()
     if work_date > payroll.work_today():
         raise HTTPException(422, "Дата фактической работы не может быть в будущем")
+    if ticket["support_kind"]:
+        plan = support_sla.check_entry(conn, ticket, work_date, data.minutes, approved, stamp)
     cursor = conn.execute("INSERT INTO time_entries(ticket_id,author_id,minutes,note,created_at,request_id,work_date) VALUES(?,?,?,?,?,?,?)",
                           (ticket_id, user["id"], data.minutes, data.note.strip(), stamp, data.request_id, work_date.isoformat()))
     conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (stamp, ticket_id))
+    if ticket["support_kind"]:
+        support_sla.post_entry(sys.modules[__name__], conn, ticket, plan, cursor.lastrowid,
+                               work_date.isoformat()[:7], data.minutes, stamp)
+    elif ticket["support_plan_id"]:
+        conn.execute("UPDATE tickets SET work_started_at=COALESCE(work_started_at,?) WHERE id=?", (stamp, ticket_id))
     return dict(conn.execute("SELECT * FROM time_entries WHERE id=?", (cursor.lastrowid,)).fetchone())
 
 
@@ -4542,6 +4644,8 @@ def request_hours(ticket_id: int, data: HourRequestCreate, desk_session: str | N
                                     (ticket_id, user["id"], data.request_id)).fetchone()
             if existing:
                 return dict(existing)
+        if ticket["support_kind"]:
+            raise HTTPException(409, "Работы сверх пакета согласуйте отдельной платной заявкой")
         if ticket["status"] not in ("working", "waiting") or not approved_minutes(conn, ticket_id):
             raise HTTPException(409, "Работа ещё не согласована")
         if not data.reason.strip():
@@ -5281,7 +5385,7 @@ def calculate_analytics(conn, filters=None):
     ratings = []
     recent_feedback = []
     service_breakdown = {}
-    sla_details = {key: {"met": 0, "total": 0, "pending": 0, "unknown": 0, "excluded": 0, "violations": []} for key in ("response", "estimate", "delivery")}
+    sla_details = {key: {"met": 0, "total": 0, "pending": 0, "unknown": 0, "excluded": 0, "violations": []} for key in ("response", "start", "estimate", "delivery")}
     observed_at = datetime.now(timezone.utc)
 
     def parsed(value):
@@ -5346,6 +5450,7 @@ def calculate_analytics(conn, filters=None):
                 response_times.append(diff_min)
 
             obligation("response", t, t["response_due_at"], t["first_staff_response_at"])
+            obligation("start", t, t["start_due_at"], t["work_started_at"])
             obligation("estimate", t, t["estimate_due_at"], first_estimate_at.get(t["id"]))
             delivery = ticket_delivery_record(t, delivery_history.get(t["id"]))
             current_delivery_at = delivery["completed_at"]
@@ -5538,7 +5643,7 @@ def export_analytics_csv(desk_session: str | None = Cookie(default=None), date_f
             SELECT t.id, t.title, u.name AS customer_name, o.name AS org_name,
                    a.name AS assignee_name, t.service_type, t.status,
                    t.created_at, t.first_staff_response_at, t.response_due_at,
-                   t.estimate_due_at, t.delivery_due_at, t.rating, t.rating_comment,
+                   t.estimate_due_at, t.delivery_due_at, t.rating, t.rating_comment, t.start_due_at, t.work_started_at,
                    COALESCE((SELECT SUM(te.minutes) FROM time_entries te WHERE te.ticket_id=t.id), 0) AS actual_minutes
             FROM tickets t
             JOIN users u ON u.id = t.customer_id
@@ -5557,7 +5662,7 @@ def export_analytics_csv(desk_session: str | None = Cookie(default=None), date_f
             "ID", "Заголовок", "Клиент", "Компания", "Исполнитель", "Услуга",
             "Статус", "Создана", "Первый ответ", "Срок ответа", "Срок оценки",
             "Срок сдачи", "Фактическая сдача", "SLA сдачи", "Фактические минуты",
-            "Оценка CSAT", "Отзыв CSAT"
+            "Оценка CSAT", "Отзыв CSAT", "Срок начала работ", "Начало работ"
         ])
         for r in rows:
             delivery = ticket_delivery_record(r, delivery_history.get(r["id"]))
@@ -5578,7 +5683,9 @@ def export_analytics_csv(desk_session: str | None = Cookie(default=None), date_f
                 delivery_sla_label(r, delivery, observed_at),
                 r["actual_minutes"],
                 r["rating"] or "",
-                r["rating_comment"] or ""
+                r["rating_comment"] or "",
+                r["start_due_at"] or "",
+                r["work_started_at"] or ""
             ])
         buf.seek(0)
         return Response(
@@ -6950,6 +7057,8 @@ def save_settlement(ticket_id: int, data: SettlementEdit, desk_session: str | No
             raise HTTPException(409, "Данные изменились. Обновите заявку и повторите правки.")
         status_changed = data.status != ticket["status"]
         fields = {k: getattr(data, k) for k in ("plan_minutes", "agreed_rub") if getattr(data, k) != current[k]}
+        if ticket["support_plan_id"] and (status_changed or (ticket["support_kind"] and fields)):
+            raise HTTPException(409, "Изменяйте статус и условия сопровождения через карточку заявки")
         if ticket["act_invoice_id"] and (fields or status_changed):
             raise HTTPException(409, "Стоимость, план и статус зафиксированы актом")
         original = {w["key"]: w for w in current["work"]}
@@ -7016,10 +7125,10 @@ def get_billing_overview(limit: int = 50, offset: int = 0, desk_session: str | N
                 cond = "customer_id = ? AND organization_id IS NULL"
                 params = (user["id"],)
 
-            active_tickets = conn.execute(f"SELECT id FROM tickets WHERE {cond} AND status IN ('new','working','waiting')", params).fetchall()
+            active_tickets = conn.execute(f"SELECT id FROM tickets WHERE {cond} AND status IN ('new','working','waiting') AND support_kind IS NULL", params).fetchall()
             in_progress_minutes = sum(approved_minutes(conn, t["id"]) for t in active_tickets)
 
-            unbilled_tickets = conn.execute(f"SELECT id FROM tickets WHERE {cond} AND status IN ('done','closed') AND act_invoice_id IS NULL", params).fetchall()
+            unbilled_tickets = conn.execute(f"SELECT id FROM tickets WHERE {cond} AND status IN ('done','closed') AND support_kind IS NULL AND act_invoice_id IS NULL", params).fetchall()
             unbilled_service = unbilled_service_minutes(conn, client_type, client_id)
             unbilled_minutes = sum(approved_minutes(conn, t["id"]) for t in unbilled_tickets) + unbilled_service
 
@@ -7050,12 +7159,12 @@ def get_billing_overview(limit: int = 50, offset: int = 0, desk_session: str | N
         else:
             paid_sum = conn.execute("SELECT COALESCE(SUM(total_rub), 0) FROM invoices WHERE status='paid' AND doc_type='invoice'").fetchone()[0]
 
-            active_tickets = conn.execute("SELECT id FROM tickets WHERE status IN ('new','working','waiting')").fetchall()
+            active_tickets = conn.execute("SELECT id FROM tickets WHERE support_kind IS NULL AND status IN ('new','working','waiting')").fetchall()
             total_active_mins = sum(approved_minutes(conn, t["id"]) for t in active_tickets)
 
             clients = []
             for o in conn.execute("SELECT * FROM organizations ORDER BY name").fetchall():
-                unb = conn.execute("SELECT id FROM tickets WHERE organization_id=? AND status IN ('done','closed') AND act_invoice_id IS NULL", (o["id"],)).fetchall()
+                unb = conn.execute("SELECT id FROM tickets WHERE organization_id=? AND status IN ('done','closed') AND support_kind IS NULL AND act_invoice_id IS NULL", (o["id"],)).fetchall()
                 service_mins = unbilled_service_minutes(conn, "org", o["id"])
                 unb_mins = sum(approved_minutes(conn, t["id"]) for t in unb) + service_mins
                 rate = o["hourly_rate_rub"] or 3000
@@ -7086,7 +7195,7 @@ def get_billing_overview(limit: int = 50, offset: int = 0, desk_session: str | N
             """).fetchall()
 
             for s in standalone:
-                unb = conn.execute("SELECT id FROM tickets WHERE customer_id=? AND organization_id IS NULL AND status IN ('done','closed') AND act_invoice_id IS NULL", (s["id"],)).fetchall()
+                unb = conn.execute("SELECT id FROM tickets WHERE customer_id=? AND organization_id IS NULL AND status IN ('done','closed') AND support_kind IS NULL AND act_invoice_id IS NULL", (s["id"],)).fetchall()
                 service_mins = unbilled_service_minutes(conn, "user", s["id"])
                 unb_mins = sum(approved_minutes(conn, t["id"]) for t in unb) + service_mins
                 rate = s["hourly_rate_rub"] or 3000
@@ -7256,7 +7365,7 @@ def get_unbilled_tickets(client_type: str, client_id: int, desk_session: str | N
         rows = conn.execute(f"""
             SELECT id, title, status, created_at, updated_at
             FROM tickets
-            WHERE {cond} AND status IN ('done', 'closed') AND act_invoice_id IS NULL
+            WHERE {cond} AND status IN ('done', 'closed') AND support_kind IS NULL AND act_invoice_id IS NULL
             ORDER BY id ASC
         """, params).fetchall()
 
@@ -7329,18 +7438,27 @@ def create_invoice_document(data: BillingDocumentCreate, desk_session: str | Non
         stamp = now()
         year = datetime.now(timezone.utc).year
 
+        package = None
+        if data.support_annual and not data.support_month:
+            raise HTTPException(422, "Выберите первый месяц годового обслуживания")
+        if data.support_month:
+            if user["role"] == "customer" or data.doc_type != "invoice":
+                raise HTTPException(403, "Счёт за сопровождение выставляет финансовый отдел")
+            if data.hours is not None or data.amount_rub is not None or data.description:
+                raise HTTPException(422, "Стоимость сопровождения определяется договором")
+            package = support_sla.quote(conn, data, stamp)
         if data.doc_type == "act":
             if data.ticket_ids is not None:
                 placeholders = ",".join("?" * len(data.ticket_ids))
                 cond, params = client_condition(data.client_type, data.client_id)
-                tickets = conn.execute(f"SELECT * FROM tickets WHERE id IN ({placeholders}) AND {cond} AND status IN ('done','closed') AND act_invoice_id IS NULL", (*data.ticket_ids, *params)).fetchall() if data.ticket_ids else []
+                tickets = conn.execute(f"SELECT * FROM tickets WHERE id IN ({placeholders}) AND {cond} AND status IN ('done','closed') AND support_kind IS NULL AND act_invoice_id IS NULL", (*data.ticket_ids, *params)).fetchall() if data.ticket_ids else []
                 if len(tickets) != len(set(data.ticket_ids)):
                     raise HTTPException(409, "Выбраны чужие, незавершённые или уже актированные заявки")
             else:
                 if data.client_type == "org":
-                    tickets = conn.execute("SELECT * FROM tickets WHERE organization_id=? AND status IN ('done','closed') AND act_invoice_id IS NULL", (data.client_id,)).fetchall()
+                    tickets = conn.execute("SELECT * FROM tickets WHERE organization_id=? AND status IN ('done','closed') AND support_kind IS NULL AND act_invoice_id IS NULL", (data.client_id,)).fetchall()
                 else:
-                    tickets = conn.execute("SELECT * FROM tickets WHERE customer_id=? AND organization_id IS NULL AND status IN ('done','closed') AND act_invoice_id IS NULL", (data.client_id,)).fetchall()
+                    tickets = conn.execute("SELECT * FROM tickets WHERE customer_id=? AND organization_id IS NULL AND status IN ('done','closed') AND support_kind IS NULL AND act_invoice_id IS NULL", (data.client_id,)).fetchall()
 
             service_cond, service_params = client_condition(data.client_type, data.client_id)
             if data.service_entry_ids is not None:
@@ -7431,12 +7549,15 @@ def create_invoice_document(data: BillingDocumentCreate, desk_session: str | Non
             total_mins = round(hours * 60)
             total_rub = data.amount_rub if data.amount_rub is not None else round(hours * rate)
             desc = data.description or ("Пополнение депозита на услуги" if data.amount_rub is not None else f"Пакет технической поддержки: {hours:g} ч")
+            if package:
+                hours = total_mins = 0
+                total_rub, through, desc = package
             items = [{
                 "title": desc,
                 "minutes": total_mins,
-                "qty": 1 if data.amount_rub is not None else hours,
-                "unit": "усл." if data.amount_rub is not None else "ч",
-                "rate": total_rub if data.amount_rub is not None else rate,
+                "qty": 1 if package or data.amount_rub is not None else hours,
+                "unit": "усл." if package or data.amount_rub is not None else "ч",
+                "rate": total_rub if package or data.amount_rub is not None else rate,
                 "sum_rub": total_rub
             }]
             count = conn.execute("SELECT COUNT(*) FROM invoices WHERE doc_type='invoice'").fetchone()[0]
@@ -7447,6 +7568,9 @@ def create_invoice_document(data: BillingDocumentCreate, desk_session: str | Non
                 VALUES (?, 'invoice', ?, ?, 'issued', ?, ?, ?, ?, ?, ?, ?)
             """, (number, client["customer_id"], client["organization_id"], total_rub, total_mins, rate, json.dumps(items, ensure_ascii=False), data.notes, user["id"], stamp))
             inv_id = cursor.lastrowid
+            if package:
+                conn.execute("UPDATE invoices SET support_month=?,support_through=? WHERE id=?",
+                             (data.support_month, through, inv_id))
             conn.execute("UPDATE invoices SET performer_json=?,client_json=? WHERE id=?", (json.dumps(get_company_billing_profile(conn), ensure_ascii=False), json.dumps(client, ensure_ascii=False), inv_id))
 
             dispatch_webhooks("invoice.created", {"invoice_id": inv_id, "number": number, "total_rub": total_rub, "hours": hours, "client_name": client["name"]}, conn=conn)
@@ -7568,7 +7692,7 @@ def update_invoice_status(invoice_id: int, data: BillingStatusUpdate, desk_sessi
         stamp = now()
 
         if old_status != "paid" and new_status == "paid":
-            if row["doc_type"] == "invoice":
+            if row["doc_type"] == "invoice" and not row["support_month"]:
                 c_type = "org" if row["organization_id"] else "user"
                 c_id = row["organization_id"] if row["organization_id"] else row["customer_id"]
                 client = get_client_billing_info(conn, c_type, c_id)
@@ -7666,7 +7790,7 @@ def customer_pending_actions(conn, user):
                 amt = est_d.get("amount_rub") or (est_d.get("amount_minor", 0) // 100)
                 items.append({**base, "kind": "estimate", "ref_id": estimate["id"], "since": estimate["pm_reviewed_at"] or estimate["created_at"],
                               "action": "Одобрите оценку",
-                              "detail": f"Версия {estimate['version']} · {amt:,} ₽".replace(",", " "),
+                              "detail": estimate["client_note"] if t["support_kind"] else f"Версия {estimate['version']} · {amt:,} ₽".replace(",", " "),
                               "amount_rub": amt})
             for request in conn.execute("SELECT * FROM hour_requests WHERE ticket_id=? AND state='pending' AND bill_customer=1", (t["id"],)):
                 req = dict(request)
@@ -8269,6 +8393,8 @@ def describe_email_action(conn, row):
         elif est.get("amount_minor"):
             val.append(f"{est['amount_minor'] // 100:,} ₽".replace(",", " "))
         val_str = " · ".join(val) if val else "0 ₽"
+        if estimate and conn.execute("SELECT support_kind FROM tickets WHERE id=?", (estimate["ticket_id"],)).fetchone()[0]:
+            val_str = f"до {support_sla.units(estimate['effort_minutes'])} мин из пакета без доплаты"
         return f"Одобрить оценку по заявке №{row['ticket_id']}: версия {est.get('version', 1)}, {val_str}? После одобрения команда приступит к работе."
     if row["action"] == "approve_hours":
         request = conn.execute("SELECT * FROM hour_requests WHERE id=?", (row["ref_id"],)).fetchone()
@@ -8601,6 +8727,7 @@ def bootstrap_admin():
     print("Admin created")
 
 
+support_sla.install_routes(app, sys.modules[__name__])
 team_management.install_routes(app, sys.modules[__name__])
 payroll.install_routes(app, sys.modules[__name__])
 productivity.install_routes(app, sys.modules[__name__])
